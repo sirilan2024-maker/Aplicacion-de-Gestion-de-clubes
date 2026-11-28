@@ -73,13 +73,15 @@ export function safeJsonParse<T = any>(raw: unknown, fallback: T): T {
   }
 }
 
+const DEFAULT_APUNTAMELO_PROXY_URL = 'https://apuntamelo-proxy.sirilan2024.workers.dev';
+
 function performApuntameloRequest<T = any>(
   url: string,
   timeoutMs: number,
   redirectCount = 0,
   useMobileUa = false
 ): Promise<T> {
-  const proxyBase = process.env.APUNTAMELO_PROXY_URL?.trim();
+  const proxyBase = process.env.APUNTAMELO_PROXY_URL?.trim() || DEFAULT_APUNTAMELO_PROXY_URL;
   if (proxyBase) {
     return performProxyApuntameloRequest<T>(url, proxyBase, timeoutMs).catch((proxyErr) => {
       console.warn(`[Apuntamelo Proxy] Fallo en proxy (${proxyErr.message}). Reintentando conexión directa...`);
@@ -89,23 +91,45 @@ function performApuntameloRequest<T = any>(
   return performDirectApuntameloRequest<T>(url, timeoutMs, redirectCount, useMobileUa);
 }
 
-function performProxyApuntameloRequest<T = any>(
+async function performProxyApuntameloRequest<T = any>(
   targetUrl: string,
   proxyBase: string,
   timeoutMs: number
 ): Promise<T> {
+  const pUrl = new URL(proxyBase);
+  pUrl.searchParams.set('url', targetUrl);
+  const proxySecret = process.env.APUNTAMELO_PROXY_SECRET?.trim();
+  const headers: Record<string, string> = {
+    Accept: 'application/json, text/plain, */*'
+  };
+  if (proxySecret) {
+    headers['Authorization'] = `Bearer ${proxySecret}`;
+  }
+
+  // En Next.js / Node 18+, fetch nativo maneja automáticamente TLS, compresión brotli/gzip y descompresión
+  if (typeof fetch === 'function') {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(pUrl.toString(), {
+        headers,
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`Proxy HTTP ${res.status}: ${errText.slice(0, 200)}`);
+      }
+      const data = await res.json();
+      return data as T;
+    } catch (fetchErr: any) {
+      clearTimeout(timer);
+      throw fetchErr;
+    }
+  }
+
   return new Promise((resolve, reject) => {
     try {
-      const pUrl = new URL(proxyBase);
-      pUrl.searchParams.set('url', targetUrl);
-      const proxySecret = process.env.APUNTAMELO_PROXY_SECRET?.trim();
-      const headers: Record<string, string> = {
-        Accept: 'application/json, text/plain, */*'
-      };
-      if (proxySecret) {
-        headers['Authorization'] = `Bearer ${proxySecret}`;
-      }
-
       const req = https.get(
         pUrl.toString(),
         {

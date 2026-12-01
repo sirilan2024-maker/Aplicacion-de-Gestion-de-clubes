@@ -195,15 +195,29 @@ export async function deleteTeamEventAction(eventId: string, teamId: string) {
     throw new Error(teamAccess.reason || 'No tienes permisos para eliminar eventos de este equipo');
   }
 
-  // 1. Cancelar avisos pendientes en Upstash QStash
+  // 1. Verificar que el evento existe y pertenece realmente al equipo indicado antes de cancelar en QStash
+  const { data: existingEvent, error: lookupError } = await adminClient
+    .from('team_events')
+    .select('id, teams(club_id)')
+    .eq('id', eventId)
+    .eq('team_id', teamId)
+    .maybeSingle();
+
+  if (lookupError) throw new Error(lookupError.message);
+  if (!existingEvent) {
+    throw new Error('Evento no encontrado o no pertenece al equipo especificado');
+  }
+
+  // 2. Cancelar avisos pendientes en Upstash QStash
   try {
     const { cancelSessionQStashReminders } = await import('@/lib/performance/qstash-service');
-    await cancelSessionQStashReminders(eventId, context.profile.club_id, adminClient);
+    const eventClubId = (existingEvent.teams as any)?.club_id || context.profile.club_id;
+    await cancelSessionQStashReminders(eventId, eventClubId, adminClient);
   } catch (qsErr) {
     console.warn('[deleteTeamEventAction QStash Warning]:', qsErr);
   }
 
-  // 2. Eliminar de base de datos
+  // 3. Eliminar de base de datos
   const { error } = await adminClient.from('team_events').delete().eq('id', eventId).eq('team_id', teamId);
   if (error) throw new Error(error.message);
 

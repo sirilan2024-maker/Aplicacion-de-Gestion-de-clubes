@@ -698,8 +698,20 @@ export interface ExecutiveDashboardData {
     isSepaConfigured: boolean;
   };
   agenda: {
+    activeTeams?: Array<{
+      id: string;
+      name: string;
+      category?: string;
+      color?: string;
+    }>;
+    weekBounds?: {
+      weekStartYmd: string;
+      weekEndYmd: string;
+      satYmd: string;
+    };
     upcomingMatches: Array<{
       id: string;
+      teamId?: string;
       fechaHora: string;
       rivalNombre: string;
       lugar?: string;
@@ -742,6 +754,7 @@ export interface ExecutiveDashboardData {
   };
   upcomingMatches: Array<{
     id: string;
+    teamId?: string;
     fechaHora: string;
     rivalNombre: string;
     lugar?: string;
@@ -1270,7 +1283,30 @@ export async function getExecutiveDashboardAction(targetSeasonId?: string): Prom
     }
 
     // 11. Upcoming matches (Agenda filtrada por equipos de la temporada consultada)
-    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const madridNowParts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Europe/Madrid',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const mYear = Number(madridNowParts.find(p => p.type === 'year')?.value || '1970');
+    const mMonth = Number(madridNowParts.find(p => p.type === 'month')?.value || '1');
+    const mDay = Number(madridNowParts.find(p => p.type === 'day')?.value || '1');
+    const mUtcDay = new Date(Date.UTC(mYear, mMonth - 1, mDay)).getUTCDay();
+    const mIsoWeekday = mUtcDay === 0 ? 7 : mUtcDay;
+    const formatUtcYmd = (deltaDays: number) => {
+      const u = new Date(Date.UTC(mYear, mMonth - 1, mDay + deltaDays));
+      return `${u.getUTCFullYear()}-${String(u.getUTCMonth() + 1).padStart(2, '0')}-${String(u.getUTCDate()).padStart(2, '0')}`;
+    };
+    const weekBounds = {
+      weekStartYmd: formatUtcYmd(-(mIsoWeekday - 1)),
+      weekEndYmd: formatUtcYmd(7 - mIsoWeekday),
+      satYmd: formatUtcYmd(6 - mIsoWeekday),
+    };
+    const weekStartIso = new Date(
+      Date.UTC(mYear, mMonth - 1, mDay - (mIsoWeekday - 1), 0, 0, 0) - 2 * 60 * 60 * 1000
+    ).toISOString();
+
     const { data: rawMatches } = await adminClient
       .from('partidos')
       .select(`
@@ -1283,9 +1319,9 @@ export async function getExecutiveDashboardAction(targetSeasonId?: string): Prom
       .eq('club_id', clubId)
       .in('equipo_id', teamIds.length > 0 ? teamIds : ['00000000-0000-0000-0000-000000000000'])
       .neq('season_id', '584f508a-fc1a-4339-b5b2-4296ffde2f4c')
-      .gte('fecha_hora', yesterday)
+      .gte('fecha_hora', weekStartIso)
       .order('fecha_hora', { ascending: true })
-      .limit(30);
+      .limit(50);
 
     interface TeamRel {
       id?: string;
@@ -1317,6 +1353,7 @@ export async function getExecutiveDashboardAction(targetSeasonId?: string): Prom
 
       return {
         id: m.id,
+        teamId: m.equipo_id || team?.id,
         fechaHora: m.fecha_hora,
         rivalNombre: m.rival_nombre || 'Rival por definir',
         lugar: m.lugar || (isLocal ? 'Local' : 'Visitante'),
@@ -1339,6 +1376,13 @@ export async function getExecutiveDashboardAction(targetSeasonId?: string): Prom
         conflictoEquipacion: Boolean((m as any).conflicto_equipacion),
       };
     });
+
+    const activeTeamsForAgenda = teams.map(t => ({
+      id: t.id,
+      name: t.name,
+      category: t.category || '',
+      color: t.color || '#4F46E5',
+    }));
 
     // 12. Próximos Entrenamientos / Eventos (Todos los equipos del club)
     const todayDate = new Date().toISOString().split('T')[0];
@@ -1449,6 +1493,8 @@ export async function getExecutiveDashboardAction(targetSeasonId?: string): Prom
           isSepaConfigured,
         },
         agenda: {
+          activeTeams: activeTeamsForAgenda,
+          weekBounds,
           upcomingMatches,
           upcomingTrainings,
         },

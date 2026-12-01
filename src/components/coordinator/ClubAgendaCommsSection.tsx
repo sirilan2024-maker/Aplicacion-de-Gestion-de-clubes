@@ -20,12 +20,31 @@ import {
   CoordinatorCommunications,
 } from "@/types/coordinator";
 import { formatDateDMY } from "@/lib/utils";
+import {
+  getMadridDateInfo,
+  getIsoWeekBoundsForDate,
+  shiftYmd,
+  formatWeekendLabel,
+  isMatchDateInWeek,
+} from "@/lib/agenda-week-helpers";
+
+type AgendaDisplayMatch = CoordinatorUpcomingMatch & {
+  isByeWeek?: boolean;
+  isClubBreak?: boolean;
+  breakWeekendLabel?: string;
+};
 
 interface ClubAgendaCommsSectionProps {
   upcomingMatches: CoordinatorUpcomingMatch[];
   upcomingTrainings: UpcomingTrainingItem[];
   communications?: CoordinatorCommunications;
   selectedTeamId?: string;
+  teams?: Array<{
+    id: string;
+    name: string;
+    category?: string | null;
+    color?: string | null;
+  }>;
 }
 
 export function ClubAgendaCommsSection({
@@ -33,6 +52,7 @@ export function ClubAgendaCommsSection({
   upcomingTrainings = [],
   communications,
   selectedTeamId = "all",
+  teams = [],
 }: ClubAgendaCommsSectionProps) {
   const [agendaTab, setAgendaTab] = useState<"partidos" | "entrenamientos">("partidos");
   const [matchScope, setMatchScope] = useState<"fin_de_semana" | "todos">("fin_de_semana");
@@ -44,87 +64,135 @@ export function ClubAgendaCommsSection({
     return upcomingMatches.filter((m) => m.teamId === selectedTeamId);
   }, [upcomingMatches, selectedTeamId]);
 
-  // Cálculo del fin de semana (Viernes a Domingo/Lunes)
-  const { start: thisWeekendStart, end: thisWeekendEnd } = useMemo(() => {
-    const now = new Date();
-    const day = now.getDay();
-    let daysToFriday = 0;
-    if (day >= 1 && day <= 4) {
-      daysToFriday = 5 - day;
-    } else if (day === 5) {
-      daysToFriday = 0;
-    } else if (day === 6) {
-      daysToFriday = -1;
-    } else if (day === 0) {
-      daysToFriday = -2;
+  const {
+    currentWeekendDateRange,
+    targetWeekendDateRange,
+    isClubWideBreakThisWeek,
+    weekendMatches,
+    fullMatchesWithBreaks,
+  } = useMemo(() => {
+    const currentBounds = getIsoWeekBoundsForDate(new Date());
+    const currentLabel = formatWeekendLabel(currentBounds.satYmd, currentBounds.weekEndYmd);
+
+    const hasMatchesThisWeek = upcomingMatches.some((m) => isMatchDateInWeek(m.fechaHora, currentBounds));
+
+    let targetBounds = currentBounds;
+    if (!hasMatchesThisWeek && upcomingMatches.length > 0) {
+      const firstValid = upcomingMatches.find((m) => m.fechaHora && !isNaN(new Date(m.fechaHora).getTime()));
+      if (firstValid) {
+        targetBounds = getIsoWeekBoundsForDate(new Date(firstValid.fechaHora));
+      }
     }
+    const targetLabel = formatWeekendLabel(targetBounds.satYmd, targetBounds.weekEndYmd);
 
-    const friday = new Date(now);
-    friday.setDate(now.getDate() + daysToFriday);
-    friday.setHours(0, 0, 0, 0);
+    const targetWeekMatches: AgendaDisplayMatch[] = filteredMatches
+      .filter((m) => isMatchDateInWeek(m.fechaHora, targetBounds))
+      .sort((a, b) => new Date(a.fechaHora).getTime() - new Date(b.fechaHora).getTime());
 
-    const monday = new Date(friday);
-    monday.setDate(friday.getDate() + 3);
-    monday.setHours(23, 59, 59, 999);
+    const fallbackTeamsMap = new Map<string, { id: string; name: string; category?: string; color?: string }>();
+    for (const m of upcomingMatches) {
+      const key = m.teamId || m.teamName?.toLowerCase().trim();
+      if (key && !fallbackTeamsMap.has(key)) {
+        fallbackTeamsMap.set(key, {
+          id: m.teamId || key,
+          name: m.teamName,
+          category: m.teamCategory,
+          color: m.teamColor,
+        });
+      }
+    }
+    const baseTeams = teams.length > 0 ? teams : Array.from(fallbackTeamsMap.values());
+    const relevantTeams =
+      selectedTeamId && selectedTeamId !== "all"
+        ? baseTeams.filter((t) => t.id === selectedTeamId)
+        : baseTeams;
 
-    return { start: friday, end: monday };
-  }, []);
+    const playingIds = new Set(targetWeekMatches.map((m) => m.teamId).filter(Boolean));
+    const playingNames = new Set(targetWeekMatches.map((m) => m.teamName?.toLowerCase().trim()).filter(Boolean));
 
-  const weekendMatches = useMemo(() => {
-    // Si selectedTeamId === 'all' o no está seleccionado, asegurar los 7 partidos de los 7 equipos del club para la jornada / fin de semana
-    if (!selectedTeamId || selectedTeamId === "all") {
-      const teamMatchMap = new Map<string, typeof filteredMatches[0]>();
-      for (const m of filteredMatches) {
-        const tKey = m.teamName?.toLowerCase().trim() || m.id;
-        if (tKey && !teamMatchMap.has(tKey)) {
-          teamMatchMap.set(tKey, m);
+    const byeItems: AgendaDisplayMatch[] =
+      upcomingMatches.length > 0
+        ? relevantTeams
+            .filter((t) => !playingIds.has(t.id) && !playingNames.has(t.name.toLowerCase().trim()))
+            .sort((a, b) => a.name.localeCompare(b.name, "es"))
+            .map((t) => ({
+              id: `descanso-${t.id}-${targetBounds.weekEndYmd}`,
+              teamId: t.id,
+              teamName: t.name,
+              teamCategory: t.category || "",
+              teamColor: t.color || "#4F46E5",
+              fechaHora: `${targetBounds.weekEndYmd}T12:00:00+01:00`,
+              rivalNombre: "",
+              lugar: "",
+              esLocal: true,
+              estado: "Descanso",
+              resultadoPropio: null,
+              resultadoRival: null,
+              isByeWeek: true,
+            }))
+        : [];
+
+    const withBreaks: AgendaDisplayMatch[] = [];
+    let prevSunYmd: string | null = null;
+    for (const m of filteredMatches) {
+      if (m.fechaHora) {
+        const d = new Date(m.fechaHora);
+        if (!isNaN(d.getTime())) {
+          const info = getMadridDateInfo(d);
+          const mWeekStart = shiftYmd(info.year, info.month, info.day, -(info.weekday - 1));
+          const mWeekEnd = shiftYmd(info.year, info.month, info.day, 7 - info.weekday);
+          if (prevSunYmd) {
+            let [py, pm, pd] = prevSunYmd.split("-").map(Number);
+            let guard = 0;
+            while (guard < 8) {
+              guard++;
+              const nextSun = shiftYmd(py, pm, pd, 7);
+              if (nextSun >= mWeekStart) break;
+              const [ny, nm, nd] = nextSun.split("-").map(Number);
+              const nextSat = shiftYmd(ny, nm, nd, -1);
+              withBreaks.push({
+                id: `paron-liga-${nextSun}`,
+                teamId: "all",
+                teamName: "Todos los equipos del club",
+                teamCategory: "",
+                teamColor: "#D97706",
+                fechaHora: `${nextSun}T12:00:00+01:00`,
+                rivalNombre: "",
+                lugar: "",
+                esLocal: true,
+                estado: "Descanso",
+                resultadoPropio: null,
+                resultadoRival: null,
+                isByeWeek: true,
+                isClubBreak: true,
+                breakWeekendLabel: formatWeekendLabel(nextSat, nextSun),
+              });
+              py = ny;
+              pm = nm;
+              pd = nd;
+            }
+          }
+          prevSunYmd = mWeekEnd;
         }
       }
-      const roundMatches = Array.from(teamMatchMap.values()).sort((a, b) => {
-        const dateA = a.fechaHora ? new Date(a.fechaHora).getTime() : 0;
-        const dateB = b.fechaHora ? new Date(b.fechaHora).getTime() : 0;
-        return dateA - dateB;
-      });
-      if (roundMatches.length > 0) return roundMatches;
+      withBreaks.push(m);
     }
 
-    // 1. Partidos del fin de semana inmediato
-    const immediate = filteredMatches.filter((m) => {
-      const d = new Date(m.fechaHora);
-      return d >= thisWeekendStart && d <= thisWeekendEnd;
-    });
-    if (immediate.length > 0) return immediate;
-
-    // 2. Si este fin de semana no hay partidos fijados (descanso de liga), tomar el fin de semana del próximo partido
-    if (filteredMatches.length === 0) return [];
-    const firstDate = new Date(filteredMatches[0].fechaHora);
-    const day = firstDate.getDay();
-    let daysToFriday = 0;
-    if (day >= 1 && day <= 4) daysToFriday = 5 - day;
-    else if (day === 5) daysToFriday = 0;
-    else if (day === 6) daysToFriday = -1;
-    else if (day === 0) daysToFriday = -2;
-
-    const targetFri = new Date(firstDate);
-    targetFri.setDate(firstDate.getDate() + daysToFriday);
-    targetFri.setHours(0, 0, 0, 0);
-
-    const targetMon = new Date(targetFri);
-    targetMon.setDate(targetFri.getDate() + 3);
-    targetMon.setHours(23, 59, 59, 999);
-
-    return filteredMatches.filter((m) => {
-      const d = new Date(m.fechaHora);
-      return d >= targetFri && d <= targetMon;
-    });
-  }, [filteredMatches, thisWeekendStart, thisWeekendEnd, selectedTeamId]);
+    return {
+      currentWeekendDateRange: currentLabel,
+      targetWeekendDateRange: targetLabel,
+      isClubWideBreakThisWeek: !hasMatchesThisWeek && upcomingMatches.length > 0,
+      weekendMatches: [...targetWeekMatches, ...byeItems],
+      fullMatchesWithBreaks: withBreaks,
+    };
+  }, [upcomingMatches, filteredMatches, selectedTeamId, teams]);
 
   const displayedMatches = useMemo(() => {
     if (matchScope === "fin_de_semana") {
       return weekendMatches;
     }
-    return filteredMatches;
-  }, [matchScope, weekendMatches, filteredMatches]);
+    return fullMatchesWithBreaks;
+  }, [matchScope, weekendMatches, fullMatchesWithBreaks]);
 
   const filteredTrainings = useMemo(() => {
     if (!selectedTeamId || selectedTeamId === "all") return upcomingTrainings;
@@ -324,8 +392,123 @@ export function ClubAgendaCommsSection({
             </div>
           ) : (
             <div className="space-y-3">
+              {isClubWideBreakThisWeek && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-amber-50/90 border border-amber-300 ring-1 ring-amber-200/80">
+                  <div className="flex items-start sm:items-center gap-2.5">
+                    <span className="mt-1 sm:mt-0 w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                    <div>
+                      <p className="text-xs font-black text-amber-950 uppercase tracking-wider">
+                        Jornada de descanso · Fin de semana {currentWeekendDateRange}
+                      </p>
+                      <p className="text-[11px] font-medium text-amber-800 mt-0.5">
+                        Todos los equipos del club descansan este fin de semana. Próxima jornada oficial:{" "}
+                        <span className="font-bold">{targetWeekendDateRange}</span>.
+                      </p>
+                    </div>
+                  </div>
+                  <span className="self-start sm:self-center text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-200/90 border border-amber-400 px-2.5 py-1 rounded-lg shrink-0">
+                    Parón de Liga
+                  </span>
+                </div>
+              )}
+
               <div className="space-y-2.5 sm:space-y-0 sm:divide-y sm:divide-slate-100">
                 {displayedMatches.map((m) => {
+                  if (m.isClubBreak) {
+                    return (
+                      <div
+                        key={m.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 my-1.5 rounded-2xl bg-amber-50/90 border border-amber-300 ring-1 ring-amber-200/80"
+                      >
+                        <div className="flex items-start sm:items-center gap-2.5">
+                          <span className="mt-1 sm:mt-0 w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+                          <div>
+                            <p className="text-xs font-black text-amber-950 uppercase tracking-wider">
+                              Jornada de descanso · Fin de semana {m.breakWeekendLabel}
+                            </p>
+                            <p className="text-[11px] font-medium text-amber-800 mt-0.5">
+                              Todos los equipos del club descansan este fin de semana (sin partidos programados).
+                            </p>
+                          </div>
+                        </div>
+                        <span className="self-start sm:self-center text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-200/90 border border-amber-400 px-2.5 py-1 rounded-lg shrink-0">
+                          Parón de Liga
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  const isCalendarBye = Boolean(m.isByeWeek) || /\bdescans(a|o)\b/i.test(m.rivalNombre || "");
+                  if (isCalendarBye) {
+                    return (
+                      <React.Fragment key={m.id}>
+                        <div className="sm:hidden p-3.5 bg-amber-50/70 border border-amber-300 ring-1 ring-amber-200 rounded-2xl space-y-2.5 text-center transition-all shadow-2xs">
+                          <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
+                            <span className="inline-flex items-center gap-1.5 font-bold text-amber-900 bg-white px-2.5 py-1 rounded-lg border border-amber-200 shadow-2xs">
+                              <Calendar className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span className="uppercase text-[11px] font-black">
+                                Fin de semana · {targetWeekendDateRange}
+                              </span>
+                            </span>
+                            <span className="text-xs font-black text-amber-900 bg-amber-200/90 border border-amber-400 px-3 py-1 rounded-lg uppercase tracking-wider shadow-2xs inline-flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                              JORNADA DE DESCANSO
+                            </span>
+                          </div>
+                          <div className="py-1 space-y-1.5">
+                            <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                              <span
+                                className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: m.teamColor || "#4F46E5" }}
+                              />
+                              <span className="text-sm font-black text-indigo-950">{m.teamName}</span>
+                            </div>
+                            <span className="inline-block text-[11px] font-bold text-amber-800 bg-amber-100/90 px-3 py-0.5 rounded-full border border-amber-300">
+                              Sin partido este fin de semana
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="hidden sm:flex py-3 first:pt-1 last:pb-1 sm:items-center justify-between gap-3 bg-amber-50/70 hover:bg-amber-100/60 border border-amber-300 ring-1 ring-amber-200 rounded-xl px-2.5 -mx-2 transition-all">
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div className="w-24 min-w-[90px] text-center shrink-0">
+                              <div className="text-[10px] font-bold text-amber-700 uppercase whitespace-nowrap">
+                                Fin de semana
+                              </div>
+                              <div className="text-xs font-black text-amber-950">
+                                {targetWeekendDateRange}
+                              </div>
+                            </div>
+                            <div className="space-y-0.5 min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span
+                                  className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: m.teamColor || "#4F46E5" }}
+                                />
+                                <span className="text-xs font-black text-indigo-950">{m.teamName}</span>
+                                <span className="text-[11px] font-semibold text-amber-800">
+                                  · Descansa esta jornada
+                                </span>
+                              </div>
+                              {m.teamCategory && (
+                                <div className="text-[11px] text-slate-500">{m.teamCategory}</div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            <span className="text-xs font-black text-amber-950 bg-amber-200/90 border border-amber-400 px-3 py-1 rounded-lg uppercase tracking-wider shadow-2xs inline-flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                              JORNADA DE DESCANSO
+                            </span>
+                            <span className="text-[10px] font-bold text-amber-800 uppercase tracking-tight bg-amber-100/90 px-2 py-0.5 rounded border border-amber-300">
+                              Sin partido este fin de semana
+                            </span>
+                          </div>
+                        </div>
+                      </React.Fragment>
+                    );
+                  }
+
                   const matchDate = new Date(m.fechaHora);
                   const dateStr = formatDateDMY(m.fechaHora);
                   const timeStr = matchDate.toLocaleTimeString("es-ES", {

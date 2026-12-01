@@ -1891,59 +1891,83 @@ export async function getClubMatchdayMatchesAction(teamId?: string) {
       ]);
     } catch {}
 
-    // 1. Fetch club matches for season 26/27 (excluding closed season 25/26)
-    const { data: rawMatches, error } = await supabase
-      .from('partidos')
-      .select(`
-        id, fecha_hora, rival_nombre, lugar, estado, resultado_propio, resultado_rival,
-        live_timer_started_at, live_timer_elapsed_seconds, first_half_duration_seconds,
-        second_half_duration_seconds, highlight_jornada, tipo_partido, acta_oficial_url,
-        equipo_id,
-        equipo:teams (id, name, category, color, ffcv_group_id, ffcv_team_id)
-      `)
-      .eq('season_id', activeSeasonId)
-      .neq('season_id', '584f508a-fc1a-4339-b5b2-4296ffde2f4c')
-      .order('fecha_hora', { ascending: true });
+    // 1. Fetch active club teams and matches for season 26/27 (excluding closed season 25/26)
+    const [{ data: rawMatches, error }, { data: seasonTeams }] = await Promise.all([
+      supabase
+        .from('partidos')
+        .select(`
+          id, fecha_hora, rival_nombre, lugar, estado, resultado_propio, resultado_rival,
+          live_timer_started_at, live_timer_elapsed_seconds, first_half_duration_seconds,
+          second_half_duration_seconds, highlight_jornada, tipo_partido, acta_oficial_url,
+          equipo_id,
+          equipo:teams (id, name, category, color, ffcv_group_id, ffcv_team_id)
+        `)
+        .eq('season_id', activeSeasonId)
+        .neq('season_id', '584f508a-fc1a-4339-b5b2-4296ffde2f4c')
+        .order('fecha_hora', { ascending: true }),
+      supabase
+        .from('teams')
+        .select('id, name, category, color, ffcv_group_id, ffcv_team_id')
+        .eq('season_id', activeSeasonId)
+        .neq('season_id', '584f508a-fc1a-4339-b5b2-4296ffde2f4c'),
+    ]);
 
     if (error || !rawMatches) {
       if (error) console.error('[getClubMatchdayMatchesAction] Error querying partidos:', error);
       return [];
     }
 
-    // 2. Filter matches for the active matchday (exactly 1 match per club team in the matchday window, 7 matches total like in /live)
-    const now = Date.now();
-    const h84 = 84 * 60 * 60 * 1000;
-    const windowStart = now - h84;
-    const windowEnd = now + h84;
+    // 2. Determinar la semana ISO objetivo (Lunes-Domingo Europe/Madrid)
+    const {
+      getIsoWeekBoundsForDate,
+      formatWeekendLabel,
+      isMatchDateInWeek,
+      getMadridDateInfo,
+    } = await import('@/lib/agenda-week-helpers');
+
+    const nowDate = new Date();
+    const now = nowDate.getTime();
+    const currentBounds = getIsoWeekBoundsForDate(nowDate);
+    const currentWeekendLabel = formatWeekendLabel(currentBounds.satYmd, currentBounds.weekEndYmd);
 
     const h12 = 12 * 60 * 60 * 1000;
-    const candidates = rawMatches.filter(m => {
+    const currentWeekMatches = rawMatches.filter(m => {
       const t = new Date(m.fecha_hora).getTime();
-      const isRecentEnoughForLive = (now - t) <= h12;
+      const isRecentEnoughForLive = (now - t) <= h12 && (now - t) >= -h12;
       const isLive = m.estado !== 'Finalizado' && isRecentEnoughForLive && (
-                     m.estado === 'En curso' || m.estado === 'En Curso' || m.estado === 'Descanso' ||
-                     m.live_timer_started_at !== null || (m.live_timer_elapsed_seconds && m.live_timer_elapsed_seconds > 0));
+        m.estado === 'En curso' || m.estado === 'En Curso' ||
+        m.live_timer_started_at !== null || (m.live_timer_elapsed_seconds && m.live_timer_elapsed_seconds > 0)
+      );
       if (isLive) return true;
-      if (m.highlight_jornada && t >= windowStart) return true;
-      return t >= windowStart && t <= windowEnd;
+      return isMatchDateInWeek(m.fecha_hora, currentBounds);
     });
 
-    // Fallback: If no matches in window, find the closest matchday cluster
-    let matchPool = candidates;
+    let targetBounds = currentBounds;
+    let isClubWideBreak = false;
+    let matchPool = currentWeekMatches;
+
     if (matchPool.length === 0 && rawMatches.length > 0) {
-      const sortedByProximity = [...rawMatches].sort((a, b) => 
-        Math.abs(new Date(a.fecha_hora).getTime() - now) - Math.abs(new Date(b.fecha_hora).getTime() - now)
-      );
-      const closestTime = new Date(sortedByProximity[0].fecha_hora).getTime();
-      const flexWindowStart = closestTime - 60 * 60 * 60 * 1000;
-      const flexWindowEnd = closestTime + 60 * 60 * 60 * 1000;
-      matchPool = rawMatches.filter(m => {
-        const t = new Date(m.fecha_hora).getTime();
-        return t >= flexWindowStart && t <= flexWindowEnd;
+      const firstUpcoming = rawMatches.find(m => {
+        if (!m.fecha_hora) return false;
+        const d = new Date(m.fecha_hora);
+        return !isNaN(d.getTime()) && getMadridDateInfo(d).ymd > currentBounds.weekEndYmd;
       });
+
+      if (firstUpcoming) {
+        isClubWideBreak = true;
+        targetBounds = getIsoWeekBoundsForDate(new Date(firstUpcoming.fecha_hora));
+        matchPool = rawMatches.filter(m => isMatchDateInWeek(m.fecha_hora, targetBounds));
+      } else {
+        const lastMatch = rawMatches[rawMatches.length - 1];
+        if (lastMatch?.fecha_hora) {
+          targetBounds = getIsoWeekBoundsForDate(new Date(lastMatch.fecha_hora));
+          matchPool = rawMatches.filter(m => isMatchDateInWeek(m.fecha_hora, targetBounds));
+        }
+      }
     }
 
-    // Group by equipo_id: take exactly 1 match per team (closest to now or live) to match the 7 official club teams
+    const targetWeekendLabel = formatWeekendLabel(targetBounds.satYmd, targetBounds.weekEndYmd);
+
     const matchByTeam = new Map<string, any>();
     matchPool.forEach(m => {
       const existing = matchByTeam.get(m.equipo_id);
@@ -1991,11 +2015,42 @@ export async function getClubMatchdayMatchesAction(teamId?: string) {
       return {
         ...m,
         jornada,
-        rival_escudo: shield
+        rival_escudo: shield,
+        is_bye_week: false,
+        weekend_label: targetWeekendLabel,
+        club_break_weekend_label: isClubWideBreak ? currentWeekendLabel : null,
       };
     });
 
-    return enrichedMatches;
+    const teamsPlayingIds = new Set(matchdayMatches.map(m => m.equipo_id).filter(Boolean));
+    const byeTeams = (seasonTeams || [])
+      .filter((t: any) => !teamsPlayingIds.has(t.id))
+      .sort((a: any, b: any) => String(a.name || '').localeCompare(String(b.name || ''), 'es'))
+      .map((t: any) => ({
+        id: `descanso-${t.id}-${targetBounds.weekEndYmd}`,
+        fecha_hora: `${targetBounds.weekEndYmd}T12:00:00+01:00`,
+        rival_nombre: '',
+        lugar: '',
+        estado: 'Descanso',
+        resultado_propio: null,
+        resultado_rival: null,
+        live_timer_started_at: null,
+        live_timer_elapsed_seconds: 0,
+        first_half_duration_seconds: null,
+        second_half_duration_seconds: null,
+        highlight_jornada: false,
+        tipo_partido: 'liga',
+        acta_oficial_url: null,
+        equipo_id: t.id,
+        equipo: t,
+        jornada: null,
+        rival_escudo: null,
+        is_bye_week: true,
+        weekend_label: targetWeekendLabel,
+        club_break_weekend_label: isClubWideBreak ? currentWeekendLabel : null,
+      }));
+
+    return [...enrichedMatches, ...byeTeams];
   } catch (err: any) {
     console.error('[getClubMatchdayMatchesAction] Error:', err);
     return [];

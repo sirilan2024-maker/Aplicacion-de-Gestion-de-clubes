@@ -157,6 +157,7 @@ export function FamilyMatchdayList({ playerTeamId, clubLogoUrl = "/logo.png" }: 
   }, [selectedMatch?.id]);
 
   const isRestingByeWeek = (m: any) =>
+    Boolean(m.is_bye_week) ||
     (m.coach_summary && (m.coach_summary.includes('DESCANSO') || m.coach_summary.includes('RETIRAD') || m.coach_summary.includes('NO DISPUTADO'))) ||
     (m.rival_nombre && m.rival_nombre.toLowerCase().includes('descanso')) ||
     (m.estado === 'Descanso' && !m.live_timer_started_at && (m.live_timer_elapsed_seconds ?? 0) === 0 && !m.first_half_duration_seconds && (!m.match_events || m.match_events.length === 0));
@@ -168,6 +169,11 @@ export function FamilyMatchdayList({ playerTeamId, clubLogoUrl = "/logo.png" }: 
       m.live_timer_started_at !== null || (m.live_timer_elapsed_seconds && m.live_timer_elapsed_seconds > 0)
     )
   );
+
+  const clubBreakWeekendLabel = matches[0]?.club_break_weekend_label || null;
+  const targetWeekendLabel = matches[0]?.weekend_label || null;
+  const realMatchesCount = matches.filter(m => !isRestingByeWeek(m)).length;
+  const byeMatchesCount = matches.filter(m => isRestingByeWeek(m)).length;
 
   if (loading) {
     return (
@@ -199,7 +205,7 @@ export function FamilyMatchdayList({ playerTeamId, clubLogoUrl = "/logo.png" }: 
                 Partidos de la Jornada - Resultados
               </h3>
               <span className="px-2.5 py-0.5 rounded-full bg-blue-100/80 border border-blue-200 text-blue-800 text-[11px] font-black tracking-wide">
-                {matches.length} partidos
+                {realMatchesCount} partidos{byeMatchesCount > 0 ? ` · ${byeMatchesCount} desc.` : ""}
               </span>
               {hasLiveMatches && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-600 text-[10px] font-black uppercase tracking-wider animate-pulse">
@@ -229,8 +235,77 @@ export function FamilyMatchdayList({ playerTeamId, clubLogoUrl = "/logo.png" }: 
       {/* ─── CONTENIDO DESPLEGABLE: FICHAS CENTRADAS Y DESTACADAS PARA MÓVIL ─── */}
       {isExpanded && (
         <div className="p-3.5 sm:p-5 space-y-3.5 bg-slate-50/50 animate-in fade-in slide-in-from-top-2 duration-200">
+          {clubBreakWeekendLabel && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-amber-50/90 border-2 border-amber-300 shadow-2xs">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <span className="mt-1 sm:mt-0 w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                <div>
+                  <p className="text-xs font-black text-amber-950 uppercase tracking-wider">
+                    Jornada de descanso · Fin de semana {clubBreakWeekendLabel}
+                  </p>
+                  <p className="text-[11px] font-medium text-amber-800 mt-0.5">
+                    Todos los equipos del club descansan este fin de semana.
+                    {targetWeekendLabel ? (
+                      <> Próxima jornada oficial: <span className="font-bold">{targetWeekendLabel}</span>.</>
+                    ) : null}
+                  </p>
+                </div>
+              </div>
+              <span className="self-start sm:self-center text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-200/90 border border-amber-400 px-2.5 py-1 rounded-lg shrink-0">
+                Parón de Liga
+              </span>
+            </div>
+          )}
+
           {matches.map((m) => {
             const isPlayerTeam = playerTeamId && m.equipo_id === playerTeamId;
+            if (m.is_bye_week) {
+              return (
+                <div
+                  key={m.id}
+                  className={`rounded-2xl sm:rounded-3xl p-4 sm:p-5 border-2 shadow-sm transition-all ${
+                    isPlayerTeam
+                      ? "bg-amber-50/90 border-amber-400 ring-2 ring-amber-200"
+                      : "bg-amber-50/60 border-amber-300/90"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      {isPlayerTeam ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-600 text-white font-black text-[10px] uppercase tracking-wider shadow-2xs">
+                          <Sparkles size={11} className="text-amber-200" />
+                          Tu Equipo · {m.equipo?.name || "Sporting Saladar"}
+                        </span>
+                      ) : (
+                        <span className="text-xs sm:text-sm font-black text-slate-900 truncate">
+                          {m.equipo?.name || "Sporting Saladar"}
+                        </span>
+                      )}
+                      {m.equipo?.category && (
+                        <span className="text-[11px] font-semibold text-slate-600 truncate">
+                          · {m.equipo.category}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] sm:text-xs font-black text-amber-950 bg-amber-200/90 border border-amber-400 px-3 py-1 rounded-lg uppercase tracking-wider inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                      JORNADA DE DESCANSO
+                    </span>
+                  </div>
+                  <div className="mt-2.5 pt-2.5 border-t border-amber-200/70 flex items-center justify-between gap-2 flex-wrap text-xs">
+                    <span className="font-semibold text-amber-900">
+                      Sin partido programado esta jornada
+                    </span>
+                    {m.weekend_label && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-white/80 px-2.5 py-0.5 rounded-lg border border-amber-200">
+                        <Calendar size={12} className="text-amber-600" />
+                        Fin de semana {m.weekend_label}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            }
             const isLocal = !/\b(fuera|visitante)\b/i.test(m.lugar || "");
             const isFinished = m.estado === "Finalizado" && m.resultado_propio !== null && m.resultado_rival !== null;
             const isSuspended = m.estado === "Suspendido";

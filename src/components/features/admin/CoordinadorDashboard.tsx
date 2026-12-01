@@ -452,6 +452,7 @@ export function CoordinadorDashboard({ initialResult, userFirstName }: Props) {
           upcomingTrainings={schedule.upcomingTrainings || []}
           communications={data.communications}
           selectedTeamId={selectedTeamId}
+          teams={teamsList}
         />
       </div>
 

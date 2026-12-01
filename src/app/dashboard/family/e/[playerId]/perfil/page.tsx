@@ -25,6 +25,12 @@ import { getApparelForPlayerAction } from "@/app/actions/apparel-actions"
 import { Shirt, Shield } from "lucide-react"
 import { useEphemeralFfcvAvatar } from "@/hooks/useEphemeralFfcvAvatar"
 import { getOfficialMatchDuration, isLigaBraveCompetition } from "@/lib/utils"
+import {
+  getIsoWeekBoundsForDate,
+  formatWeekendLabel,
+  isMatchDateInWeek,
+  shiftYmd,
+} from "@/lib/agenda-week-helpers"
 
 export default function PlayerDashboardPage() {
   const router = useRouter()
@@ -782,6 +788,49 @@ export default function PlayerDashboardPage() {
 
       {/* WIDGETS DESTACADOS: PRÓXIMO PARTIDO Y PRÓXIMO EVENTO (CALENDARIO) */}
       <div className="grid grid-cols-1 gap-6">
+        {/* AVISO JORNADA DE DESCANSO (si el equipo del jugador no juega este fin de semana) */}
+        {nextMatch && (() => {
+          const currentBounds = getIsoWeekBoundsForDate(new Date());
+          if (isMatchDateInWeek(nextMatch.fecha_hora, currentBounds)) return null;
+          const currentLabel = formatWeekendLabel(currentBounds.satYmd, currentBounds.weekEndYmd);
+
+          const [ey, em, ed] = currentBounds.weekEndYmd.split("-").map(Number);
+          const nextWeekBounds = {
+            weekStartYmd: shiftYmd(ey, em, ed, 1),
+            weekEndYmd: shiftYmd(ey, em, ed, 7),
+            satYmd: shiftYmd(ey, em, ed, 6),
+          };
+          const alsoRestsNextWeek = !isMatchDateInWeek(nextMatch.fecha_hora, nextWeekBounds);
+          const nextWeekLabel = formatWeekendLabel(nextWeekBounds.satYmd, nextWeekBounds.weekEndYmd);
+
+          return (
+            <div className="rounded-2xl bg-amber-50/90 border-2 border-amber-300 shadow-sm p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-200/90 border border-amber-400 text-amber-900 flex items-center justify-center shrink-0">
+                  <Calendar size={20} />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-black text-amber-950 uppercase tracking-wider">
+                      Jornada de descanso · Fin de semana {currentLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm font-medium text-amber-900 mt-0.5">
+                    El <span className="font-bold">{player?.teams?.name || "equipo"}</span> no tiene partido programado este fin de semana.
+                    {alsoRestsNextWeek ? (
+                      <> También descansa el fin de semana del <span className="font-bold">{nextWeekLabel}</span>.</>
+                    ) : null}
+                  </p>
+                </div>
+              </div>
+              <span className="self-start sm:self-center text-xs font-black text-amber-950 bg-amber-200/90 border border-amber-400 px-3 py-1 rounded-lg uppercase tracking-wider shrink-0 inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                DESCANSO
+              </span>
+            </div>
+          );
+        })()}
+
         {/* WIDGET: PRÓXIMO PARTIDO */}
         {nextMatch && (
           <div 

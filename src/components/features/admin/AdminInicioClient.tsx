@@ -51,6 +51,37 @@ function formatMadridMatchDate(isoStr: string) {
   }
 }
 
+function getMadridDateInfo(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Europe/Madrid",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const year = Number(parts.find((p) => p.type === "year")?.value || "1970");
+  const month = Number(parts.find((p) => p.type === "month")?.value || "1");
+  const day = Number(parts.find((p) => p.type === "day")?.value || "1");
+  const utcDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  const weekday = utcDay === 0 ? 7 : utcDay;
+  const ymd = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return { year, month, day, weekday, ymd };
+}
+
+function shiftYmd(year: number, month: number, day: number, deltaDays: number): string {
+  const utc = new Date(Date.UTC(year, month - 1, day + deltaDays));
+  const y = utc.getUTCFullYear();
+  const m = String(utc.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(utc.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function formatWeekendLabel(satYmd: string, sunYmd: string): string {
+  const [, sM, sD] = satYmd.split("-");
+  const [, eM, eD] = sunYmd.split("-");
+  if (sM === eM) return `${sD}-${eD}/${eM}`;
+  return `${sD}/${sM}-${eD}/${eM}`;
+}
+
 interface AdminInicioClientProps {
   initialResult: {
     success: boolean;
@@ -517,29 +548,179 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
         
         {/* AGENDA (2 columnas en desktop) */}
         <section className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-4">
-          {/* Cálculo de partidos de la jornada: Asegurar siempre los 7 partidos de los 7 equipos del club */}
+          {/* Cálculo de partidos de la jornada del fin de semana en curso + descanso para equipos sin partido */}
           {(() => {
-            // 1. Obtener el próximo partido de cada uno de los equipos del club (los 7 equipos de la temporada activa)
-            const teamMatchMap = new Map<string, typeof upcomingMatches[0]>();
-            for (const m of upcomingMatches) {
-              const tKey = m.teamName?.toLowerCase().trim() || m.id;
-              if (tKey && !teamMatchMap.has(tKey)) {
-                teamMatchMap.set(tKey, m);
+            type AgendaMatchItem = (typeof upcomingMatches)[number] & {
+              isByeWeek?: boolean;
+              isClubBreak?: boolean;
+              breakWeekendLabel?: string;
+            };
+
+            // 1. Delimitar la semana ISO actual en Europe/Madrid (Lunes a Domingo) usando snapshot del servidor para hidratación determinista
+            const fallbackMadrid = agenda?.weekBounds ? null : getMadridDateInfo(new Date());
+            const currentWeekStartYmd =
+              agenda?.weekBounds?.weekStartYmd ||
+              shiftYmd(fallbackMadrid!.year, fallbackMadrid!.month, fallbackMadrid!.day, -(fallbackMadrid!.weekday - 1));
+            const currentWeekEndYmd =
+              agenda?.weekBounds?.weekEndYmd ||
+              shiftYmd(fallbackMadrid!.year, fallbackMadrid!.month, fallbackMadrid!.day, 7 - fallbackMadrid!.weekday);
+            const currentSatYmd =
+              agenda?.weekBounds?.satYmd ||
+              shiftYmd(fallbackMadrid!.year, fallbackMadrid!.month, fallbackMadrid!.day, 6 - fallbackMadrid!.weekday);
+
+            // 2. Determinar la semana objetivo de la próxima jornada del club:
+            //    - Si hay partidos esta semana (Lunes-Domingo), usamos esta semana.
+            //    - Si esta semana hay parón/puente (0 partidos en todo el club), usamos la semana del próximo partido del club.
+            const hasMatchesCurrentWeek = upcomingMatches.some((m) => {
+              if (!m.fechaHora) return false;
+              const d = new Date(m.fechaHora);
+              if (isNaN(d.getTime())) return false;
+              const matchYmd = getMadridDateInfo(d).ymd;
+              return matchYmd >= currentWeekStartYmd && matchYmd <= currentWeekEndYmd;
+            });
+
+            let weekStartYmd = currentWeekStartYmd;
+            let weekEndYmd = currentWeekEndYmd;
+            let satYmd = currentSatYmd;
+
+            if (!hasMatchesCurrentWeek && upcomingMatches.length > 0) {
+              const firstValid = upcomingMatches.find((m) => m.fechaHora && !isNaN(new Date(m.fechaHora).getTime()));
+              if (firstValid) {
+                const fm = getMadridDateInfo(new Date(firstValid.fechaHora));
+                weekStartYmd = shiftYmd(fm.year, fm.month, fm.day, -(fm.weekday - 1));
+                weekEndYmd = shiftYmd(fm.year, fm.month, fm.day, 7 - fm.weekday);
+                satYmd = shiftYmd(fm.year, fm.month, fm.day, 6 - fm.weekday);
               }
             }
 
-            // Los partidos de la jornada (un partido por cada equipo del club), ordenados cronológicamente
-            const roundMatches = Array.from(teamMatchMap.values()).sort((a, b) => {
-              const dateA = a.fechaHora ? new Date(a.fechaHora).getTime() : 0;
-              const dateB = b.fechaHora ? new Date(b.fechaHora).getTime() : 0;
-              return dateA - dateB;
-            });
+            const currentWeekendDateRange = formatWeekendLabel(currentSatYmd, currentWeekEndYmd);
+            const weekendDateRange = formatWeekendLabel(satYmd, weekEndYmd);
+            const isClubWideBreakThisWeek = !hasMatchesCurrentWeek && upcomingMatches.length > 0;
 
-            // Si hay partidos de la jornada, esos son los primarios (los 7 equipos del club)
-            const primaryMatches = roundMatches.length > 0 ? roundMatches : upcomingMatches.slice(0, 7);
-            const roundMatchIds = new Set(primaryMatches.map(m => m.id));
-            const remainingMatches = upcomingMatches.filter(m => !roundMatchIds.has(m.id));
-            const displayedMatches = showAllAgendaMatches ? upcomingMatches : primaryMatches;
+            // 3. Filtrar únicamente los partidos de esa jornada objetivo (NO adelantar partidos del fin de semana siguiente)
+            const thisWeekMatches: AgendaMatchItem[] = upcomingMatches
+              .filter((m) => {
+                if (!m.fechaHora) return false;
+                const d = new Date(m.fechaHora);
+                if (isNaN(d.getTime())) return false;
+                const matchYmd = getMadridDateInfo(d).ymd;
+                return matchYmd >= weekStartYmd && matchYmd <= weekEndYmd;
+              })
+              .sort((a, b) => {
+                const dateA = a.fechaHora ? new Date(a.fechaHora).getTime() : 0;
+                const dateB = b.fechaHora ? new Date(b.fechaHora).getTime() : 0;
+                return dateA - dateB;
+              });
+
+            // 3. Lista completa de equipos activos de la temporada vigente
+            const activeTeamsList =
+              agenda?.activeTeams && agenda.activeTeams.length > 0
+                ? agenda.activeTeams
+                : (sports?.teamStats || []).map((t) => ({
+                    id: t.teamId,
+                    name: t.teamName,
+                    category: t.teamCategory || "",
+                    color: "#4F46E5",
+                  }));
+
+            // 4. Detectar equipos que descansan este fin de semana (sin partido en la semana actual)
+            const teamsWithMatchIds = new Set<string>();
+            const teamsWithMatchNames = new Set<string>();
+            for (const m of thisWeekMatches) {
+              if (m.teamId) teamsWithMatchIds.add(m.teamId);
+              if (m.teamName) teamsWithMatchNames.add(m.teamName.toLowerCase().trim());
+            }
+
+            const byeWeekItems: AgendaMatchItem[] =
+              upcomingMatches.length > 0
+                ? activeTeamsList
+                    .filter((t) => {
+                      const normName = t.name.toLowerCase().trim();
+                      return !teamsWithMatchIds.has(t.id) && !teamsWithMatchNames.has(normName);
+                    })
+                    .sort((a, b) => a.name.localeCompare(b.name, "es"))
+                    .map((t) => ({
+                      id: `descanso-${t.id}-${weekEndYmd}`,
+                      teamId: t.id,
+                      fechaHora: `${weekEndYmd}T12:00:00+01:00`,
+                      rivalNombre: "",
+                      lugar: "",
+                      esLocal: true,
+                      estado: "Descanso",
+                      tipoPartido: "liga",
+                      resultadoPropio: null,
+                      resultadoRival: null,
+                      teamName: t.name,
+                      teamCategory: t.category || "",
+                      teamColor: t.color || "#4F46E5",
+                      isByeWeek: true,
+                    }))
+                : [];
+
+            // 5. Jornada primaria: partidos de esta semana + tarjetas de descanso de los equipos sin partido
+            const primaryMatches: AgendaMatchItem[] = [...thisWeekMatches, ...byeWeekItems];
+            const thisWeekMatchIds = new Set(thisWeekMatches.map((m) => m.id));
+            const remainingMatches = upcomingMatches.filter((m) => !thisWeekMatchIds.has(m.id));
+
+            // 6. En vista completa desplegada, intercalar tarjetas de "Parón de Liga / Jornada de descanso"
+            //    para cualquier fin de semana vacío entre jornadas (ej. 26-27/12 y 02-03/01 en Navidad)
+            const fullCalendarWithBreaks: AgendaMatchItem[] = [];
+            if (showAllAgendaMatches) {
+              let prevSunYmd: string | null = null;
+              for (const m of upcomingMatches) {
+                if (m.fechaHora) {
+                  const d = new Date(m.fechaHora);
+                  if (!isNaN(d.getTime())) {
+                    const info = getMadridDateInfo(d);
+                    const mWeekStart = shiftYmd(info.year, info.month, info.day, -(info.weekday - 1));
+                    const mWeekEnd = shiftYmd(info.year, info.month, info.day, 7 - info.weekday);
+                    if (prevSunYmd) {
+                      let [py, pm, pd] = prevSunYmd.split("-").map(Number);
+                      let guard = 0;
+                      while (guard < 8) {
+                        guard++;
+                        const nextSun = shiftYmd(py, pm, pd, 7);
+                        if (nextSun >= mWeekStart) break;
+                        const [ny, nm, nd] = nextSun.split("-").map(Number);
+                        const nextSat = shiftYmd(ny, nm, nd, -1);
+                        fullCalendarWithBreaks.push({
+                          id: `paron-liga-${nextSun}`,
+                          fechaHora: `${nextSun}T12:00:00+01:00`,
+                          rivalNombre: "",
+                          lugar: "",
+                          esLocal: true,
+                          estado: "Descanso",
+                          tipoPartido: "liga",
+                          resultadoPropio: null,
+                          resultadoRival: null,
+                          teamName: "Todos los equipos del club",
+                          teamCategory: "",
+                          teamColor: "#D97706",
+                          isByeWeek: true,
+                          isClubBreak: true,
+                          breakWeekendLabel: formatWeekendLabel(nextSat, nextSun),
+                        });
+                        py = ny;
+                        pm = nm;
+                        pd = nd;
+                      }
+                    }
+                    prevSunYmd = mWeekEnd;
+                  }
+                }
+                fullCalendarWithBreaks.push(m);
+              }
+            }
+
+            const displayedMatches: AgendaMatchItem[] = showAllAgendaMatches ? fullCalendarWithBreaks : primaryMatches;
+
+            const isMatchRest = (m: AgendaMatchItem) =>
+              Boolean(m.isByeWeek) ||
+              m.estado === "Descanso" ||
+              /\bdescans(a|o)\b/i.test(m.rivalNombre || "");
+            const restCount = primaryMatches.filter(isMatchRest).length;
+            const playingCount = primaryMatches.length - restCount;
+            const totalClubTeamsCount = activeTeamsList.length || kpis.activeTeams || 7;
 
             return (
               <>
@@ -550,7 +731,9 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
                     </div>
                     <div>
                       <h2 className="font-bold text-slate-900 text-base">Agenda del Club</h2>
-                      <p className="text-[11px] text-slate-400 font-medium">Jornada oficial con los 7 equipos del club</p>
+                      <p className="text-[11px] text-slate-400 font-medium">
+                        Jornada del fin de semana ({weekendDateRange}) · {totalClubTeamsCount} equipos del club
+                      </p>
                     </div>
                   </div>
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -559,7 +742,9 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
                         onClick={() => setAgendaTab("partidos")}
                         className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg transition-all text-center cursor-pointer ${agendaTab === "partidos" ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800"}`}
                       >
-                        Partidos de la Jornada ({displayedMatches.length}{!showAllAgendaMatches && remainingMatches.length > 0 ? ` de ${upcomingMatches.length}` : ""})
+                        {showAllAgendaMatches
+                          ? `Partidos de la Jornada (${upcomingMatches.length})`
+                          : `Partidos de la Jornada (${playingCount}${restCount > 0 ? ` · ${restCount} desc.` : ""})`}
                       </button>
                       <button
                         onClick={() => setAgendaTab("entrenamientos")}
@@ -587,15 +772,60 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
                     </div>
                   ) : (
                     <div className="space-y-2.5">
+                      {isClubWideBreakThisWeek && (
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-amber-50/90 border border-amber-300 ring-1 ring-amber-200/80">
+                          <div className="flex items-start sm:items-center gap-2.5">
+                            <span className="mt-1 sm:mt-0 w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                            <div>
+                              <p className="text-xs font-black text-amber-950 uppercase tracking-wider">
+                                Jornada de descanso · Fin de semana {currentWeekendDateRange}
+                              </p>
+                              <p className="text-[11px] font-medium text-amber-800 mt-0.5">
+                                Todos los equipos del club descansan este fin de semana. Próxima jornada oficial:{" "}
+                                <span className="font-bold">{weekendDateRange}</span>.
+                              </p>
+                            </div>
+                          </div>
+                          <span className="self-start sm:self-center text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-200/90 border border-amber-400 px-2.5 py-1 rounded-lg shrink-0">
+                            Parón de Liga
+                          </span>
+                        </div>
+                      )}
                       <div className="space-y-2.5 sm:space-y-0 sm:divide-y sm:divide-slate-100">
                         {displayedMatches.map((m) => {
+                          if (m.isClubBreak) {
+                            return (
+                              <div
+                                key={m.id}
+                                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 my-1.5 rounded-2xl bg-amber-50/90 border border-amber-300 ring-1 ring-amber-200/80"
+                              >
+                                <div className="flex items-start sm:items-center gap-2.5">
+                                  <span className="mt-1 sm:mt-0 w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+                                  <div>
+                                    <p className="text-xs font-black text-amber-950 uppercase tracking-wider">
+                                      Jornada de descanso · Fin de semana {m.breakWeekendLabel}
+                                    </p>
+                                    <p className="text-[11px] font-medium text-amber-800 mt-0.5">
+                                      Todos los equipos del club descansan este fin de semana (sin partidos programados).
+                                    </p>
+                                  </div>
+                                </div>
+                                <span className="self-start sm:self-center text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-200/90 border border-amber-400 px-2.5 py-1 rounded-lg shrink-0">
+                                  Parón de Liga
+                                </span>
+                              </div>
+                            );
+                          }
                           const { dateStr, timeStr, dayName } = formatMadridMatchDate(m.fechaHora);
                           const isLive = m.estado === "En curso";
                           const hasScores = m.resultadoPropio !== null && m.resultadoRival !== null;
                           const isFinished = m.estado === "Finalizado" && hasScores;
                           const isSuspended = m.estado === "Suspendido";
                           const isPostponed = m.estado === "Aplazado";
-                          const isDescanso = m.estado === "Descanso";
+                          const isRivalDescansaText = /\bdescans(a|o)\b/i.test(m.rivalNombre || "");
+                          const isCalendarBye = Boolean(m.isByeWeek) || isRivalDescansaText;
+                          const isDescanso = m.estado === "Descanso" || isCalendarBye;
+                          const isRivalRetirado = isDescanso && !isCalendarBye;
                           const homeScore = m.esLocal ? (m.resultadoPropio ?? 0) : (m.resultadoRival ?? 0);
                           const awayScore = m.esLocal ? (m.resultadoRival ?? 0) : (m.resultadoPropio ?? 0);
 
@@ -609,15 +839,22 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
                               }`}>
                                 {/* Fila superior centrada: Fecha/Hora y Badges */}
                                 <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
-                                  <span className="inline-flex items-center gap-1.5 font-bold text-slate-700 bg-white px-2.5 py-1 rounded-lg border border-slate-200 shadow-2xs">
-                                    <Calendar className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                                    <span className="uppercase text-[11px] font-black">{dayName ? `${dayName}, ` : ""}{dateStr}</span>
-                                    <span className="text-slate-300">·</span>
-                                    <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                    <span className="font-black text-slate-900 text-xs">{timeStr}</span>
-                                  </span>
+                                  {isCalendarBye ? (
+                                    <span className="inline-flex items-center gap-1.5 font-bold text-amber-900 bg-white px-2.5 py-1 rounded-lg border border-amber-200 shadow-2xs">
+                                      <Calendar className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                      <span className="uppercase text-[11px] font-black">Fin de semana · {weekendDateRange}</span>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1.5 font-bold text-slate-700 bg-white px-2.5 py-1 rounded-lg border border-slate-200 shadow-2xs">
+                                      <Calendar className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                      <span className="uppercase text-[11px] font-black">{dayName ? `${dayName}, ` : ""}{dateStr}</span>
+                                      <span className="text-slate-300">·</span>
+                                      <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      <span className="font-black text-slate-900 text-xs">{timeStr}</span>
+                                    </span>
+                                  )}
 
-                                  {m.tipoPartido === 'amistoso' && (
+                                  {m.tipoPartido === 'amistoso' && !isDescanso && (
                                     <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-lg bg-purple-100 text-purple-700 border border-purple-200">
                                       Amistoso
                                     </span>
@@ -667,87 +904,107 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
                                 </div>
 
                                 {/* Enfrentamiento centrado con nombres completos sin recortar */}
-                                <div className="py-1 px-1 space-y-1.5">
-                                  {/* Equipo Local */}
-                                  <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                                    {m.esLocal && (
+                                {isCalendarBye ? (
+                                  <div className="py-1.5 px-1 space-y-2">
+                                    <div className="flex items-center justify-center gap-1.5 flex-wrap">
                                       <span
                                         className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
                                         style={{ backgroundColor: m.teamColor || "#4F46E5" }}
                                         title={m.teamName}
                                       />
-                                    )}
-                                    <span className={`text-sm font-extrabold leading-snug break-words ${m.esLocal ? "text-indigo-950 font-black" : "text-slate-800"}`}>
-                                      {m.esLocal ? m.teamName : m.rivalNombre}
-                                    </span>
-                                    {m.homePosition && (
-                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200/70 shadow-2xs">
-                                        {m.homePosition}º
+                                      <span className="text-sm font-black text-indigo-950 leading-snug break-words">
+                                        {m.teamName}
                                       </span>
-                                    )}
+                                    </div>
+                                    <div className="flex flex-col items-center gap-1">
+                                      <span className="text-[11px] font-bold text-amber-800 bg-amber-100/90 px-3 py-0.5 rounded-full border border-amber-300">
+                                        Sin partido este fin de semana
+                                      </span>
+                                    </div>
                                   </div>
-
-                                  {/* Divisor central con VS o Marcador */}
-                                  <div className="flex items-center justify-center gap-2 py-0.5">
-                                    <div className="h-px bg-slate-200 w-10" />
-                                    {isLive || isFinished ? (
-                                      <span className="text-sm font-black px-3 py-0.5 bg-slate-900 text-white rounded-lg shadow-2xs tracking-wide">
-                                        {homeScore} - {awayScore}
+                                ) : (
+                                  <div className="py-1 px-1 space-y-1.5">
+                                    {/* Equipo Local */}
+                                    <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                                      {m.esLocal && (
+                                        <span
+                                          className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                          style={{ backgroundColor: m.teamColor || "#4F46E5" }}
+                                          title={m.teamName}
+                                        />
+                                      )}
+                                      <span className={`text-sm font-extrabold leading-snug break-words ${m.esLocal ? "text-indigo-950 font-black" : "text-slate-800"}`}>
+                                        {m.esLocal ? m.teamName : m.rivalNombre}
                                       </span>
-                                    ) : isSuspended ? (
-                                      <span className="text-[10px] font-black uppercase text-rose-600 bg-rose-50 px-2 py-0.5 rounded-md border border-rose-200">
-                                        SUSPENDIDO
-                                      </span>
-                                    ) : isPostponed ? (
-                                      <span className="text-[10px] font-black uppercase text-amber-600 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
-                                        APLAZADO
-                                      </span>
-                                    ) : isDescanso ? (
-                                      <div className="flex flex-col items-center gap-1 my-1">
-                                        <span className="text-xs font-black uppercase text-amber-950 bg-amber-200/90 border-2 border-amber-400 px-4 py-1 rounded-xl shadow-xs tracking-wider">
-                                          DESCANSO
+                                      {m.homePosition && (
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200/70 shadow-2xs">
+                                          {m.homePosition}º
                                         </span>
-                                        <span className="text-[10px] font-black uppercase text-amber-800 tracking-widest bg-amber-100/90 px-2.5 py-0.5 rounded-full border border-amber-300">
-                                          Rival Retirado de Competición
-                                        </span>
-                                      </div>
-                                    ) : (
-                                      <span className="text-[10px] font-black uppercase text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-md border border-indigo-100 tracking-wider">
-                                        VS
-                                      </span>
-                                    )}
-                                    <div className="h-px bg-slate-200 w-10" />
-                                  </div>
+                                      )}
+                                    </div>
 
-                                  {/* Equipo Visitante */}
-                                  <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                                    {!m.esLocal && (
-                                      <span
-                                        className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
-                                        style={{ backgroundColor: m.teamColor || "#4F46E5" }}
-                                        title={m.teamName}
-                                      />
-                                    )}
-                                    <span className={`text-sm font-extrabold leading-snug break-words ${!m.esLocal ? "text-indigo-950 font-black" : "text-slate-800"}`}>
-                                      {m.esLocal ? m.rivalNombre : m.teamName}
-                                    </span>
-                                    {m.awayPosition && (
-                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200/70 shadow-2xs">
-                                        {m.awayPosition}º
+                                    {/* Divisor central con VS o Marcador */}
+                                    <div className="flex items-center justify-center gap-2 py-0.5">
+                                      <div className="h-px bg-slate-200 w-10" />
+                                      {isLive || isFinished ? (
+                                        <span className="text-sm font-black px-3 py-0.5 bg-slate-900 text-white rounded-lg shadow-2xs tracking-wide">
+                                          {homeScore} - {awayScore}
+                                        </span>
+                                      ) : isSuspended ? (
+                                        <span className="text-[10px] font-black uppercase text-rose-600 bg-rose-50 px-2 py-0.5 rounded-md border border-rose-200">
+                                          SUSPENDIDO
+                                        </span>
+                                      ) : isPostponed ? (
+                                        <span className="text-[10px] font-black uppercase text-amber-600 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+                                          APLAZADO
+                                        </span>
+                                      ) : isRivalRetirado ? (
+                                        <div className="flex flex-col items-center gap-1 my-1">
+                                          <span className="text-xs font-black uppercase text-amber-950 bg-amber-200/90 border-2 border-amber-400 px-4 py-1 rounded-xl shadow-xs tracking-wider">
+                                            DESCANSO
+                                          </span>
+                                          <span className="text-[10px] font-black uppercase text-amber-800 tracking-widest bg-amber-100/90 px-2.5 py-0.5 rounded-full border border-amber-300">
+                                            Rival Retirado de Competición
+                                          </span>
+                                        </div>
+                                      ) : (
+                                        <span className="text-[10px] font-black uppercase text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-md border border-indigo-100 tracking-wider">
+                                          VS
+                                        </span>
+                                      )}
+                                      <div className="h-px bg-slate-200 w-10" />
+                                    </div>
+
+                                    {/* Equipo Visitante */}
+                                    <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                                      {!m.esLocal && (
+                                        <span
+                                          className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                          style={{ backgroundColor: m.teamColor || "#4F46E5" }}
+                                          title={m.teamName}
+                                        />
+                                      )}
+                                      <span className={`text-sm font-extrabold leading-snug break-words ${!m.esLocal ? "text-indigo-950 font-black" : "text-slate-800"}`}>
+                                        {m.esLocal ? m.rivalNombre : m.teamName}
                                       </span>
-                                    )}
+                                      {m.awayPosition && (
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200/70 shadow-2xs">
+                                          {m.awayPosition}º
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
-                                </div>
+                                )}
 
                                 {/* Pie de detalles centrados: Categoría y Campo/Lugar */}
-                                {(m.teamCategory || (m.lugar && !['local', 'visitante'].includes(m.lugar.toLowerCase()))) && (
+                                {(m.teamCategory || (!isCalendarBye && m.lugar && !['local', 'visitante'].includes(m.lugar.toLowerCase()))) && (
                                   <div className="pt-2 border-t border-slate-200/60 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] text-slate-500 font-medium">
                                     {m.teamCategory && (
                                       <span className="text-indigo-700 bg-indigo-50/80 px-2 py-0.5 rounded-md font-semibold text-[10px]">
                                         {m.teamCategory}
                                       </span>
                                     )}
-                                    {m.lugar && !['local', 'visitante'].includes(m.lugar.toLowerCase()) && (
+                                    {!isCalendarBye && m.lugar && !['local', 'visitante'].includes(m.lugar.toLowerCase()) && (
                                       <span className="inline-flex items-center gap-1 text-slate-500 text-[10px]">
                                         <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
                                         <span className="break-words">{m.lugar}</span>
@@ -765,61 +1022,98 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
                               }`}>
                                 <div className="flex items-center gap-3 min-w-0 flex-1">
                                   <div className="w-24 min-w-[90px] text-center shrink-0">
-                                    <div className="text-[11px] font-bold text-slate-500 uppercase whitespace-nowrap">
-                                      {dayName ? `${dayName} ` : ""}{dateStr}
-                                    </div>
-                                    <div className="text-xs font-black text-slate-800 flex items-center justify-center gap-1">
-                                      <Clock className="w-3 h-3 text-slate-400" />
-                                      {timeStr}
-                                    </div>
+                                    {isCalendarBye ? (
+                                      <>
+                                        <div className="text-[10px] font-bold text-amber-700 uppercase whitespace-nowrap">
+                                          Fin de semana
+                                        </div>
+                                        <div className="text-xs font-black text-amber-950">
+                                          {weekendDateRange}
+                                        </div>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <div className="text-[11px] font-bold text-slate-500 uppercase whitespace-nowrap">
+                                          {dayName ? `${dayName} ` : ""}{dateStr}
+                                        </div>
+                                        <div className="text-xs font-black text-slate-800 flex items-center justify-center gap-1">
+                                          <Clock className="w-3 h-3 text-slate-400" />
+                                          {timeStr}
+                                        </div>
+                                      </>
+                                    )}
                                   </div>
 
                                   <div className="space-y-0.5 min-w-0 flex-1">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <span className="inline-flex items-center gap-1.5">
-                                        <span className={`text-xs font-extrabold ${m.esLocal ? "text-indigo-950 font-black" : "text-slate-800"}`}>
-                                          {m.esLocal ? m.teamName : m.rivalNombre}
-                                        </span>
-                                        {m.homePosition && (
-                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200/70 shadow-2xs">
-                                            {m.homePosition}º
+                                    {isCalendarBye ? (
+                                      <>
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                          <span
+                                            className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                            style={{ backgroundColor: m.teamColor || "#4F46E5" }}
+                                          />
+                                          <span className="text-xs font-black text-indigo-950">
+                                            {m.teamName}
                                           </span>
-                                        )}
-                                      </span>
-                                      <span className="text-[10px] text-slate-400 font-bold shrink-0">
-                                        {isDescanso ? "·" : "vs"}
-                                      </span>
-                                      <span className="inline-flex items-center gap-1.5">
-                                        <span className={`text-xs font-extrabold ${!m.esLocal ? "text-indigo-950 font-black" : "text-slate-800"}`}>
-                                          {m.esLocal ? m.rivalNombre : m.teamName}
-                                        </span>
-                                        {isDescanso && (
-                                          <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded">
-                                            Rival Retirado
+                                          <span className="text-[11px] font-semibold text-amber-800">
+                                            · Descansa esta jornada
                                           </span>
+                                        </div>
+                                        {m.teamCategory && (
+                                          <div className="flex items-center gap-2 text-[11px] text-slate-500 flex-wrap">
+                                            <span className="text-slate-500 shrink-0">{m.teamCategory}</span>
+                                          </div>
                                         )}
-                                        {m.awayPosition && (
-                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200/70 shadow-2xs">
-                                            {m.awayPosition}º
+                                      </>
+                                    ) : (
+                                      <>
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                          <span className="inline-flex items-center gap-1.5">
+                                            <span className={`text-xs font-extrabold ${m.esLocal ? "text-indigo-950 font-black" : "text-slate-800"}`}>
+                                              {m.esLocal ? m.teamName : m.rivalNombre}
+                                            </span>
+                                            {m.homePosition && (
+                                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200/70 shadow-2xs">
+                                                {m.homePosition}º
+                                              </span>
+                                            )}
                                           </span>
-                                        )}
-                                      </span>
-                                    </div>
-                                    <div className="flex items-center gap-2 text-[11px] text-slate-500 flex-wrap">
-                                      <span
-                                        className="inline-block w-2 h-2 rounded-full shrink-0"
-                                        style={{ backgroundColor: m.teamColor || "#4F46E5" }}
-                                      />
-                                      <span className="font-semibold text-slate-700">{m.teamName}</span>
-                                      {m.teamCategory && (
-                                        <span className="text-slate-400 shrink-0">· {m.teamCategory}</span>
-                                      )}
-                                      {m.lugar && !['local', 'visitante'].includes(m.lugar.toLowerCase()) && (
-                                        <span className="inline-flex items-center gap-0.5 text-slate-400">
-                                          · <MapPin className="w-2.5 h-2.5 text-slate-400 inline shrink-0" /> {m.lugar}
-                                        </span>
-                                      )}
-                                    </div>
+                                          <span className="text-[10px] text-slate-400 font-bold shrink-0">
+                                            {isDescanso ? "·" : "vs"}
+                                          </span>
+                                          <span className="inline-flex items-center gap-1.5">
+                                            <span className={`text-xs font-extrabold ${!m.esLocal ? "text-indigo-950 font-black" : "text-slate-800"}`}>
+                                              {m.esLocal ? m.rivalNombre : m.teamName}
+                                            </span>
+                                            {isRivalRetirado && (
+                                              <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded">
+                                                Rival Retirado
+                                              </span>
+                                            )}
+                                            {m.awayPosition && (
+                                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200/70 shadow-2xs">
+                                                {m.awayPosition}º
+                                              </span>
+                                            )}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center gap-2 text-[11px] text-slate-500 flex-wrap">
+                                          <span
+                                            className="inline-block w-2 h-2 rounded-full shrink-0"
+                                            style={{ backgroundColor: m.teamColor || "#4F46E5" }}
+                                          />
+                                          <span className="font-semibold text-slate-700">{m.teamName}</span>
+                                          {m.teamCategory && (
+                                            <span className="text-slate-400 shrink-0">· {m.teamCategory}</span>
+                                          )}
+                                          {m.lugar && !['local', 'visitante'].includes(m.lugar.toLowerCase()) && (
+                                            <span className="inline-flex items-center gap-0.5 text-slate-400">
+                                              · <MapPin className="w-2.5 h-2.5 text-slate-400 inline shrink-0" /> {m.lugar}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </>
+                                    )}
                                   </div>
                                 </div>
 
@@ -848,7 +1142,7 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
                                         JORNADA DE DESCANSO
                                       </span>
                                       <span className="text-[10px] font-bold text-amber-800 uppercase tracking-tight bg-amber-100/90 px-2 py-0.5 rounded border border-amber-300">
-                                        Rival Retirado
+                                        {isRivalRetirado ? "Rival Retirado" : "Sin partido este fin de semana"}
                                       </span>
                                     </div>
                                   ) : (
@@ -893,7 +1187,7 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
                             {showAllAgendaMatches ? (
                               <>
                                 <ChevronUp className="w-4 h-4 text-indigo-500 group-hover:-translate-y-0.5 transition-transform" />
-                                <span>Ver solo los {primaryMatches.length} partidos de la jornada próxima</span>
+                                <span>Ver solo la jornada de este fin de semana</span>
                               </>
                             ) : (
                               <>

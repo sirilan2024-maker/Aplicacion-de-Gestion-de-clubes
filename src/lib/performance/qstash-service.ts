@@ -242,6 +242,20 @@ export function verifyQStashSignature(params: {
 
   const [headerB64, payloadB64, signatureB64] = parts;
 
+  // 0. Verificar cabecera JWT y exigir explícitamente algoritmo HS256
+  try {
+    const headerJson = Buffer.from(headerB64, 'base64url').toString('utf8');
+    const header = JSON.parse(headerJson);
+    if (!header || typeof header !== 'object' || (header as Record<string, unknown>).alg !== 'HS256') {
+      return {
+        isValid: false,
+        reason: `Algoritmo JWT de firma QStash no permitido: esperado 'HS256', recibido '${String((header as Record<string, unknown> | null)?.alg ?? 'ausente')}'`,
+      };
+    }
+  } catch {
+    return { isValid: false, reason: 'Cabecera JWT de firma QStash mal formada.' };
+  }
+
   // 1. Verificar firma criptográfica HMAC-SHA256 (soporta rotación current/next)
   let keyMatched = false;
   for (const key of keys) {
@@ -486,11 +500,24 @@ async function publishToQStash(params: {
   return publishDelayedQStashWebhook(params);
 }
 
+const QSTASH_MESSAGE_ID_REGEX = /^[A-Za-z0-9_-]{1,256}$/;
+
+function isValidQStashMessageId(messageId: string): boolean {
+  return QSTASH_MESSAGE_ID_REGEX.test(messageId);
+}
+
 /**
  * Cancela un mensaje previamente programado en QStash mediante su `messageId`.
  */
 export async function cancelQStashMessage(messageId: string): Promise<{ success: boolean; error?: string }> {
   if (!messageId) return { success: true };
+
+  if (typeof messageId !== 'string' || !isValidQStashMessageId(messageId)) {
+    return {
+      success: false,
+      error: 'Identificador de mensaje QStash no válido [QSTASH_MESSAGE_ID_INVALID]',
+    };
+  }
 
   const isProduction = process.env.NODE_ENV === 'production';
   const isDevMode = !isProduction && (process.env.QSTASH_DEV === 'true' || process.env.QSTASH_DEV === '1');
@@ -520,7 +547,8 @@ export async function cancelQStashMessage(messageId: string): Promise<{ success:
   const token = sanitizeEnvSecret(process.env.QSTASH_TOKEN) || (isDevMode ? 'local_dev_token' : '');
 
   try {
-    const res = await fetch(`${qstashUrl}/messages/${messageId}`, {
+    const encodedMessageId = encodeURIComponent(messageId);
+    const res = await fetch(`${qstashUrl}/messages/${encodedMessageId}`, {
       method: 'DELETE',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -592,7 +620,7 @@ export async function scheduleSessionQStashReminders(
 
   // 3. Cargar registro previo sin cancelar todavía (evita perder IDs válidos si falla el nuevo envío)
   const registry = await getStoredQStashRegistry(clubId, supabase);
-  const existing = registry[session.id];
+  const existing = Object.hasOwn(registry, session.id) ? registry[session.id] : undefined;
 
   // 4. URL de destino del webhook (únicamente enviará { eventId, type })
   const isProduction = process.env.NODE_ENV === 'production';
@@ -723,7 +751,7 @@ export async function cancelSessionQStashReminders(
   }
 
   const registry = await getStoredQStashRegistry(targetClubId, supabase);
-  const entry = registry[eventId];
+  const entry = Object.hasOwn(registry, eventId) ? registry[eventId] : undefined;
   if (entry) {
     if (entry.wellnessMessageId) await cancelQStashMessage(entry.wellnessMessageId);
     if (entry.feedbackMessageId) await cancelQStashMessage(entry.feedbackMessageId);

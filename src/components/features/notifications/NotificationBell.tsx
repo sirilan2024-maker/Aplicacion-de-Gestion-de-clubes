@@ -33,7 +33,7 @@ export function NotificationBell() {
 
         const { data, error } = await supabase
           .from('notifications')
-          .select('id, title, message, type, link, is_read, created_at')
+          .select('id, title, content, type, is_read, created_at')
           .or(`user_id.eq.${user.id},profile_id.eq.${user.id}`)
           .eq('is_read', false)
           .order('created_at', { ascending: false })
@@ -113,7 +113,7 @@ export function NotificationBell() {
 
       const { data, error } = await supabase
         .from('notifications')
-        .select('id, title, message, type, link, is_read, created_at')
+        .select('id, title, content, type, is_read, created_at')
         .or(`user_id.eq.${user.id},profile_id.eq.${user.id}`)
         .eq('is_read', false)
         .order('created_at', { ascending: false })

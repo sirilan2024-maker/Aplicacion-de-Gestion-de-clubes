@@ -251,14 +251,19 @@ export async function sendUtilleroWeeklyAlertAction(): Promise<{ success: boolea
 
     const notificationsToInsert = utilleros.map(u => ({
       user_id: u.id,
+      profile_id: u.id,
       club_id: clubId,
       title: notificationTitle,
-      message: notificationBody,
+      content: notificationBody,
       type: 'utilleria_alert',
-      read: false,
+      is_read: false,
     }));
 
-    await supabase.from('notifications').insert(notificationsToInsert);
+    const { error: insertError } = await supabase.from('notifications').insert(notificationsToInsert);
+    if (insertError) {
+      console.error('[sendUtilleroWeeklyAlertAction] Error inserting notifications:', insertError);
+      return { success: false, error: insertError.message };
+    }
 
     return {
       success: true,

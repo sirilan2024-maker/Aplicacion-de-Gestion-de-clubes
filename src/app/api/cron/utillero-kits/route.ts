@@ -120,15 +120,20 @@ export async function GET(req: NextRequest) {
 
         const notifs = staff.map(u => ({
           user_id: u.id,
+          profile_id: u.id,
           club_id: clubId,
           title,
-          message: body,
+          content: body,
           type: 'utilleria_alert',
-          read: false,
+          is_read: false,
         }));
 
-        await supabase.from('notifications').insert(notifs);
-        notificationsSent += notifs.length;
+        const { error: insertError } = await supabase.from('notifications').insert(notifs);
+        if (insertError) {
+          console.error('[Utillero Kits Cron] Error inserting notifications:', insertError);
+        } else {
+          notificationsSent += notifs.length;
+        }
       }
     }
 

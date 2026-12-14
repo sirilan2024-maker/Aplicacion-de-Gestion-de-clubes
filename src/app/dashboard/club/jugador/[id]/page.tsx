@@ -20,6 +20,7 @@ import { FfcvPlayerModal } from "@/components/features/players/FfcvPlayerModal";
 import { ManagePlayerPinModal } from "@/components/features/players/ManagePlayerPinModal";
 import { DeletePlayerModal } from "@/components/features/players/DeletePlayerModal";
 import { isFormativeCategory, getFirstNameAndFirstSurname, isLigaBraveCompetition } from "@/lib/utils";
+import { isTrainingApplicableForPlayer } from "@/lib/attendance-utils";
 import { useEphemeralFfcvAvatar } from "@/hooks/useEphemeralFfcvAvatar";
 import { PlayerHeaderBadges } from "@/components/features/performance/PlayerHeaderBadges";
 import {
@@ -2174,9 +2175,15 @@ export default function GlobalPlayerProfilePage() {
                 </p>
               </div>
             ) : (() => {
-              const filteredEvents = attendanceFilter === 'todos' 
+              const playerCreatedAt = (player as any)?.created_at || null;
+              const filteredEvents = (attendanceFilter === 'todos' 
                 ? playerEvents 
-                : playerEvents.filter(ev => ev.event_type === (attendanceFilter === 'entrenamientos' ? 'Entrenamiento' : 'Partido'));
+                : playerEvents.filter(ev => ev.event_type === (attendanceFilter === 'entrenamientos' ? 'Entrenamiento' : 'Partido'))
+              ).filter(ev => {
+                if (ev.event_type === 'Partido') return true;
+                const rec = playerAttendance.find(a => a.event_id === ev.id || a.date === ev.date);
+                return isTrainingApplicableForPlayer(ev.date || ev.start_time, playerCreatedAt, Boolean(rec));
+              });
                 
               const todayStr = new Date().toISOString().split('T')[0];
 

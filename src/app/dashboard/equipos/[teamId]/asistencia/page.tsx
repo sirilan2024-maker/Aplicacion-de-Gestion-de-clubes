@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/client";
 import { Check, X, Stethoscope, Loader2, Calendar as CalendarIcon, ArrowLeft, BarChart2, ListChecks, ChevronDown, ChevronUp, Save, Clock, AlertTriangle, Download, FileDown, ChevronLeft, ChevronRight, FileSpreadsheet, Search } from "lucide-react";
 import toast, { Toaster } from "react-hot-toast";
 import { exportTeamAttendancePdfAction, exportPlayerAttendancePdfAction } from "@/app/actions/attendance-report-actions";
+import { isTrainingApplicableForPlayer } from "@/lib/attendance-utils";
 
 interface Player {
   id: string;
@@ -13,6 +14,7 @@ interface Player {
   last_name: string;
   dorsal: number | null;
   avatar_url?: string | null;
+  created_at?: string | null;
 }
 
 interface PastEvent {
@@ -181,7 +183,7 @@ export default function AsistenciaEquipoPage() {
           player_id,
           status,
           players (
-            id, first_name, last_name, dorsal, avatar_url, status
+            id, first_name, last_name, dorsal, avatar_url, status, created_at
           )
         `)
         .eq("team_id", teamId)
@@ -202,7 +204,8 @@ export default function AsistenciaEquipoPage() {
           first_name: history.players.first_name,
           last_name: history.players.last_name,
           dorsal: history.players.dorsal,
-          avatar_url: history.players.avatar_url
+          avatar_url: history.players.avatar_url,
+          created_at: history.players.created_at || null
         })).sort((a: any, b: any) => (a.last_name || '').localeCompare(b.last_name || ''));
 
       setPlayers(mappedPlayers);
@@ -545,15 +548,21 @@ export default function AsistenciaEquipoPage() {
     await handleStatusChange(pid, 'excused', finalNote);
   };
 
-  const getPlayerPercentage = (playerId: string, eventsToUse: PastEvent[]) => {
+  const getPlayerPercentage = (playerId: string, eventsToUse: PastEvent[], playerCreatedAt?: string | null) => {
     if (eventsToUse.length === 0) return { pct: 0, faltas: 0, justificadas: 0 };
+    const effectiveCreatedAt = playerCreatedAt !== undefined
+      ? playerCreatedAt
+      : players.find(p => p.id === playerId)?.created_at;
     
     // Filtrar los eventos computables para este jugador:
-    // - Los entrenamientos aplican a todos los jugadores activos del equipo.
+    // - Los entrenamientos solo computan a partir de la fecha de alta del jugador,
+    //   manteniendo siempre cualquier entrenamiento previo donde el entrenador haya registrado asistencia.
     // - Los partidos solo computan si el jugador estuvo convocado (se excluyen partidos donde fue 'no_convocado' o no convocado).
     const applicableEvents = eventsToUse.filter(ev => {
-      if (ev.event_type !== 'Partido') return true;
       const att = summaryData.find(a => a.player_id === playerId && (a.event_id === ev.id || a.date === ev.date));
+      if (ev.event_type !== 'Partido') {
+        return isTrainingApplicableForPlayer(ev.date, effectiveCreatedAt, Boolean(att));
+      }
       if (att && (att.status === 'not_called' || att.status === 'no_convocado')) return false;
       if (!att) return false;
       return true;
@@ -975,6 +984,7 @@ export default function AsistenciaEquipoPage() {
             else if (['excused', 'justificado', 'justificada', 'lesionado'].includes(s)) excused++;
             else if (s === 'absent' || s === 'ausente') absents++;
           } else {
+            if (!isTrainingApplicableForPlayer(ev.date, player.created_at, Boolean(s))) return;
             trTotal++;
             if (s === 'present' || s === 'presente') trPresent++;
             else if (s === 'retraso' || s === 'late') { trPresent++; late++; }
@@ -1321,6 +1331,7 @@ export default function AsistenciaEquipoPage() {
                           <div className="border-t border-slate-200/80 bg-slate-50 p-3.5 animate-in fade-in duration-200">
                             <PlayerAttendanceSummary 
                               playerId={player.id} 
+                              playerCreatedAt={player.created_at}
                               events={filteredPastEvents} 
                               summaryData={summaryData}
                               onDownloadPdf={handleDownloadPlayerPdf}
@@ -1459,11 +1470,12 @@ export default function AsistenciaEquipoPage() {
                       {filteredPastEvents.map((ev, i) => {
                         const att = summaryData.find(a => a.player_id === player.id && (a.event_id === ev.id || a.date === ev.date));
                         const stat = att?.status;
+                        const isPreRegistration = !stat && ev.event_type !== 'Partido' && !isTrainingApplicableForPlayer(ev.date, player.created_at, false);
                         return (
                           <td key={'desk-c-' + (ev.id || i)} className="hidden sm:table-cell p-3 sm:p-4 border-l border-gray-200 text-center">
                             <div 
-                              className={`w-8 h-8 rounded-full mx-auto flex items-center justify-center shadow-sm border border-black/5 ${getStatusColor(stat)}`}
-                              title={att?.notes ? `${stat || 'Registrado'}: ${att.notes}` : stat || 'Sin registrar'}
+                              className={`w-8 h-8 rounded-full mx-auto flex items-center justify-center shadow-sm border border-black/5 ${isPreRegistration ? 'bg-slate-50 text-slate-300' : getStatusColor(stat)}`}
+                              title={att?.notes ? `${stat || 'Registrado'}: ${att.notes}` : stat || (isPreRegistration ? 'Previo al alta del jugador' : 'Sin registrar')}
                             >
                               {!stat && <span className="text-gray-300">-</span>}
                               {(stat?.toLowerCase() === 'not_called' || stat?.toLowerCase() === 'no_convocado') && <span className="text-xs font-bold text-slate-400" title="No convocado">-</span>}
@@ -1502,6 +1514,7 @@ export default function AsistenciaEquipoPage() {
                         <td colSpan={999} className="p-0 border-b border-blue-100 bg-slate-50/90 shadow-inner">
                           <PlayerAttendanceSummary 
                             playerId={player.id} 
+                            playerCreatedAt={player.created_at}
                             events={filteredPastEvents} 
                             summaryData={summaryData}
                             onDownloadPdf={handleDownloadPlayerPdf}
@@ -1661,12 +1674,14 @@ export default function AsistenciaEquipoPage() {
 // Subcomponente para mostrar un resumen visual de la asistencia con tabla vertical completa
 function PlayerAttendanceSummary({ 
   playerId, 
+  playerCreatedAt,
   events, 
   summaryData,
   onDownloadPdf,
   isDownloadingPdf,
 }: { 
   playerId: string;
+  playerCreatedAt?: string | null;
   events: PastEvent[];
   summaryData: AttendanceRecord[];
   onDownloadPdf?: (playerId: string) => void;
@@ -1681,8 +1696,10 @@ function PlayerAttendanceSummary({
   if (events.length === 0) return <div className="p-3 text-center text-xs text-slate-500">No hay eventos para mostrar.</div>;
 
   const applicableEvents = events.filter(ev => {
-    if (ev.event_type !== 'Partido') return true;
     const att = summaryData.find(a => a.player_id === playerId && (a.event_id === ev.id || a.date === ev.date));
+    if (ev.event_type !== 'Partido') {
+      return isTrainingApplicableForPlayer(ev.date, playerCreatedAt, Boolean(att));
+    }
     if (att && (att.status === 'not_called' || att.status === 'no_convocado')) return false;
     if (!att) return false;
     return true;

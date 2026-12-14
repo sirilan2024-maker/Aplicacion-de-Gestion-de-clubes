@@ -57,3 +57,16 @@
    - Queda prohibido asignar fechas por defecto de fin de temporada (como amontonar decenas de partidos en mayo) o colocar partidos de la segunda vuelta en jornadas tempranas.
 2. **No Duplicidad de Jornadas**:
    - Un equipo nunca puede tener programados partidos de ida y vuelta en la misma fecha ni enfrentarse al mismo rival dos veces en el mismo fin de semana.
+
+---
+
+## 5. REGLA PERMANENTE: HISTORIAL Y PORCENTAJE DE ASISTENCIA DESDE LA FECHA DE ALTA
+
+1. **Cómputo desde la Fecha de Alta (`players.created_at`)**:
+   - El historial de asistencias y el cálculo del porcentaje de asistencia de cada jugador en todas las vistas (Asistencia de equipo, fichas de jugador, portal de familias e informes PDF/CSV) deben tener en cuenta **únicamente los entrenamientos a partir de su fecha de alta** (`players.created_at` en huso horario `Europe/Madrid`).
+   - Los entrenamientos anteriores a la fecha de alta sin registro **no deben mostrarse como `Sin registrar` ni penalizar su porcentaje**.
+2. **Preservación de Asistencias Retroactivas del Entrenador**:
+   - Si el entrenador registra explícitamente una asistencia en un entrenamiento anterior a la fecha de alta del jugador, **ese registro se mantiene siempre**, aparece en su historial y computa en su porcentaje.
+3. **Implementación Centralizada**:
+   - Utilizar siempre `isTrainingApplicableForPlayer` (`src/lib/attendance-utils.ts`).
+

@@ -18,6 +18,7 @@ import { PhotoAdjustModal } from "@/components/ui/PhotoAdjustModal";
 import { uploadPlayerAvatarAction } from "@/app/actions/player-actions";
 import { PlayerProgressView } from "@/components/features/formative/PlayerProgressView";
 import { isFormativeCategory, getFirstNameAndFirstSurname, getOfficialMatchDuration, isLigaBraveCompetition } from "@/lib/utils";
+import { isTrainingApplicableForPlayer } from "@/lib/attendance-utils";
 import { PlayerInjuriesSection } from "@/components/features/players/PlayerInjuriesSection";
 import { FfcvPlayerModal } from "@/components/features/players/FfcvPlayerModal";
 import { useEphemeralFfcvAvatar } from "@/hooks/useEphemeralFfcvAvatar";
@@ -1927,9 +1928,15 @@ export default function GlobalPlayerProfilePage() {
                 </p>
               </div>
             ) : (() => {
-              const filteredEvents = attendanceFilter === 'todos' 
+              const playerCreatedAt = (player as any)?.created_at || null;
+              const filteredEvents = (attendanceFilter === 'todos' 
                 ? playerEvents 
-                : playerEvents.filter(ev => ev.event_type === (attendanceFilter === 'entrenamientos' ? 'Entrenamiento' : 'Partido'));
+                : playerEvents.filter(ev => ev.event_type === (attendanceFilter === 'entrenamientos' ? 'Entrenamiento' : 'Partido'))
+              ).filter(ev => {
+                if (ev.event_type === 'Partido') return true;
+                const rec = playerAttendance.find(a => a.event_id === ev.id || a.date === ev.date);
+                return isTrainingApplicableForPlayer(ev.date || ev.start_time, playerCreatedAt, Boolean(rec));
+              });
                 
               const totalEvents = filteredEvents.length;
               

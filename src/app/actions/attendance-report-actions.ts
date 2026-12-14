@@ -10,6 +10,7 @@ import {
   PlayerAttendanceSummaryItem,
   AttendanceEventItem,
 } from '@/lib/pdf/attendance-pdf-generator';
+import { isTrainingApplicableForPlayer } from '@/lib/attendance-utils';
 
 const ACTIVE_SEASON_ID = '663ed6ef-1dab-4350-9489-ed50f9e9ac15'; // Temporada 26/27
 const ARCHIVED_SEASON_ID = '584f508a-fc1a-4339-b5b2-4296ffde2f4c'; // Temporada 25/26 (Cerrada)
@@ -96,7 +97,7 @@ export async function exportTeamAttendancePdfAction(params: ExportTeamAttendance
         player_id,
         status,
         players (
-          id, first_name, last_name, dorsal, status
+          id, first_name, last_name, dorsal, status, created_at
         )
       `)
       .eq('team_id', teamId)
@@ -119,6 +120,7 @@ export async function exportTeamAttendancePdfAction(params: ExportTeamAttendance
         firstName: h.players.first_name || '',
         lastName: h.players.last_name || '',
         dorsal: h.players.dorsal || null,
+        createdAt: h.players.created_at || null,
       }))
       .sort((a, b) => a.lastName.localeCompare(b.lastName, 'es'));
 
@@ -246,7 +248,7 @@ export async function exportTeamAttendancePdfAction(params: ExportTeamAttendance
 
     const playerSummaries: PlayerAttendanceSummaryItem[] = activePlayers.map(p => {
       let trPresent = 0;
-      let trTotal = totalTrainings;
+      let trTotal = 0;
       let mPresent = 0;
       let mTotal = 0;
       let absences = 0;
@@ -268,7 +270,9 @@ export async function exportTeamAttendancePdfAction(params: ExportTeamAttendance
           else if (isExcusedStatus(status)) excused++;
           else if (isAbsentStatus(status)) absences++;
         } else {
-          // Entrenamiento
+          // Entrenamiento: solo computa desde la fecha de alta del jugador, manteniendo registros explícitos previos
+          if (!isTrainingApplicableForPlayer(ev.date, p.createdAt, Boolean(status))) return;
+          trTotal++;
           if (isPresentStatus(status)) trPresent++;
           else if (isLateStatus(status)) { trPresent++; late++; }
           else if (isExcusedStatus(status)) excused++;
@@ -368,7 +372,7 @@ export async function exportPlayerAttendancePdfAction(params: ExportPlayerAttend
 
     const { data: player } = await supabase
       .from('players')
-      .select('id, first_name, last_name, dorsal')
+      .select('id, first_name, last_name, dorsal, created_at')
       .eq('id', playerId)
       .single();
 
@@ -508,6 +512,8 @@ export async function exportPlayerAttendancePdfAction(params: ExportPlayerAttend
         else if (isExcusedStatus(status)) excused++;
         else if (isAbsentStatus(status)) absences++;
       } else {
+        // Entrenamiento: solo computa y se muestra desde la fecha de alta del jugador, manteniendo registros explícitos previos
+        if (!isTrainingApplicableForPlayer(ev.date, player.created_at, Boolean(status))) return;
         trainingsTotal++;
         if (isPresentStatus(status)) trainingsAttended++;
         else if (isLateStatus(status)) { trainingsAttended++; late++; }

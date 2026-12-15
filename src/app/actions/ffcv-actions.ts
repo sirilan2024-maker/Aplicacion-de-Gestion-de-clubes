@@ -13,7 +13,7 @@ import { syncFFCVActaToConvocatorias } from '@/lib/ffcv/acta-sync';
  */
 export async function syncTeamFFCVAction(
   teamId: string,
-  options?: { syncAllMatchdays?: boolean; specificMatchday?: number }
+  options?: { syncAllMatchdays?: boolean; specificMatchday?: number; apuntameloCache?: Record<string, any> }
 ): Promise<{ success: boolean; data?: FFCVSyncResult; error?: string }> {
   try {
     const supabase = await createClient();
@@ -48,6 +48,12 @@ export async function syncTeamFFCVAction(
     const isAdmin = profile.rol === 'admin' || profile.rol === 'superadmin' || profile.role === 'admin' || profile.role === 'superadmin';
     if (team.club_id !== profile.club_id && !isAdmin) {
       return { success: false, error: 'No tienes permisos para sincronizar este equipo.' };
+    }
+
+    // Inject client-prefetched Apúntamelo cache if provided (e.g. from Spanish browser IP)
+    if (options?.apuntameloCache && typeof options.apuntameloCache === 'object' && Object.keys(options.apuntameloCache).length > 0) {
+      const { injectApuntameloCache } = await import('@/lib/apuntamelo/sync');
+      injectApuntameloCache(options.apuntameloCache);
     }
 
     // Perform sync
@@ -88,7 +94,7 @@ export async function syncTeamFFCVAction(
  * Server Action to manually sync all configured FFCV teams in the club
  */
 export async function syncAllFFCVAction(
-  options?: { syncAllMatchdays?: boolean; specificMatchday?: number }
+  options?: { syncAllMatchdays?: boolean; specificMatchday?: number; apuntameloCache?: Record<string, any> }
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   try {
     const supabase = await createClient();
@@ -96,6 +102,11 @@ export async function syncAllFFCVAction(
 
     if (authErr || !user) {
       return { success: false, error: 'No autorizado. Debes iniciar sesión.' };
+    }
+
+    if (options?.apuntameloCache && typeof options.apuntameloCache === 'object' && Object.keys(options.apuntameloCache).length > 0) {
+      const { injectApuntameloCache } = await import('@/lib/apuntamelo/sync');
+      injectApuntameloCache(options.apuntameloCache);
     }
 
     const { syncAllConfiguredFFCVTeams } = await import('@/lib/ffcv/sync');

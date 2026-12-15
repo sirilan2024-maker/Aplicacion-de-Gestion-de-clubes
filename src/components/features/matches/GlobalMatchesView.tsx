@@ -7,6 +7,7 @@ import { Swords, Calendar, Clock, MapPin, User, Pencil, Trash2, Plus, Users, Ale
 import { createClient } from "@/lib/supabase/client"
 import { deleteMatchAction } from "@/app/actions/match-actions"
 import { syncTeamFFCVAction, syncAllFFCVAction } from "@/app/actions/ffcv-actions"
+import { prefetchApuntameloCacheClient } from "@/lib/apuntamelo/client-prefetch"
 import { useSeason } from "@/components/providers/SeasonProvider"
 import { ManageMatchModal } from "./ManageMatchModal"
 import { QuickConvocatoriaModal } from "./QuickConvocatoriaModal"
@@ -373,9 +374,11 @@ export function GlobalMatchesView({ initialMatches, teams: initialTeams, players
     try {
       let res
       if (selectedTeamId && selectedTeamId !== "all") {
-        res = await syncTeamFFCVAction(selectedTeamId)
+        const apuntameloCache = await prefetchApuntameloCacheClient(selectedTeamId)
+        res = await syncTeamFFCVAction(selectedTeamId, { apuntameloCache })
       } else {
-        res = await syncAllFFCVAction()
+        const apuntameloCache = await prefetchApuntameloCacheClient("all")
+        res = await syncAllFFCVAction({ apuntameloCache })
       }
 
       if (res.success) {

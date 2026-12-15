@@ -13,6 +13,7 @@ import { ManageMatchModal } from "@/components/features/matches/ManageMatchModal
 import { useExport } from "@/components/providers/ExportContext"
 import { createClient } from "@/lib/supabase/client"
 import { syncTeamFFCVAction } from "@/app/actions/ffcv-actions"
+import { prefetchApuntameloCacheClient } from "@/lib/apuntamelo/client-prefetch"
 
 interface TeamMatchesViewProps {
   teamId: string;
@@ -140,7 +141,8 @@ export function TeamMatchesView({
     setIsSyncing(true)
     setSyncMessage(null)
     try {
-      const res = await syncTeamFFCVAction(teamId)
+      const apuntameloCache = isLigaBrave ? await prefetchApuntameloCacheClient(teamId) : undefined
+      const res = await syncTeamFFCVAction(teamId, apuntameloCache ? { apuntameloCache } : undefined)
       if (res.success) {
         setSyncMessage(isLigaBrave ? "¡Sincronizado con éxito con la Liga Brave!" : "¡Sincronizado con éxito con la FFCV!")
         setSyncRefreshTrigger(prev => prev + 1)

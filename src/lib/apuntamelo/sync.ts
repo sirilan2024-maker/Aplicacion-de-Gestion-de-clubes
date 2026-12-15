@@ -113,6 +113,7 @@ async function performProxyApuntameloRequest<T = any>(
     try {
       const res = await fetch(pUrl.toString(), {
         headers,
+        cache: 'no-store',
         signal: controller.signal
       });
       clearTimeout(timer);
@@ -120,8 +121,12 @@ async function performProxyApuntameloRequest<T = any>(
         const errText = await res.text().catch(() => '');
         throw new Error(`Proxy HTTP ${res.status}: ${errText.slice(0, 200)}`);
       }
-      const data = await res.json();
-      return data as T;
+      const rawText = await res.text();
+      const trimmed = rawText.trim();
+      if (!trimmed || trimmed.startsWith('<')) {
+        throw new Error(`Proxy devolvió HTML o respuesta vacía para ${targetUrl}`);
+      }
+      return JSON.parse(trimmed) as T;
     } catch (fetchErr: any) {
       clearTimeout(timer);
       throw fetchErr;
@@ -473,47 +478,51 @@ export async function syncApuntameloTeam(
 
     if (Array.isArray(clasData) && clasData.length > 0 && clasData[0].Json_clasificacion) {
       const parsedStandings = safeJsonParse<any[]>(clasData[0].Json_clasificacion, []);
-      totalTeams = parsedStandings.length;
-
-      const standingRecords: FFCVStandingRecord[] = parsedStandings.map((t: any, idx: number) => ({
-        ffcv_group_id: groupIdStr,
-        ffcv_season_id: seasonId,
-        ffcv_competition_id: competitionIdStr,
-        matchday: 1,
-        position: idx + 1,
-        team_ffcv_id: String(t.Id),
-        team_name: t.Nombre || 'Equipo',
-        shield_url: t.Escudo ? `https://apuntamelo.com/escudos/${t.Escudo}` : null,
-        points: Number(t.Puntos) || 0,
-        played: Number(t.PJ) || 0,
-        won: Number(t.Victorias) || 0,
-        drawn: Number(t.Empates) || 0,
-        lost: Number(t.Derrotas) || 0,
-        goals_for: Number(t.GF) || 0,
-        goals_against: Number(t.GC) || 0,
-        goal_difference: (Number(t.GF) || 0) - (Number(t.GC) || 0),
-        penalty_points: 0,
-        home_played: 0,
-        home_won: 0,
-        home_drawn: 0,
-        home_lost: 0,
-        away_played: 0,
-        away_won: 0,
-        away_drawn: 0,
-        away_lost: 0,
-        home_points: 0,
-        away_points: 0,
-        updated_at: new Date().toISOString()
-      }));
-
-      const { error: sErr } = await supabase
-        .from('ffcv_standings')
-        .upsert(standingRecords, { onConflict: 'ffcv_group_id,matchday,team_ffcv_id' });
-
-      if (sErr) {
-        errors.push(`Error al guardar clasificación en ffcv_standings: ${sErr.message}`);
+      if (parsedStandings.length === 0) {
+        errors.push(`Clasificación vacía devuelta por Apúntamelo para ligaId=${config.ligaId}`);
       } else {
-        standingsUpdated = standingRecords.length;
+        totalTeams = parsedStandings.length;
+
+        const standingRecords: FFCVStandingRecord[] = parsedStandings.map((t: any, idx: number) => ({
+          ffcv_group_id: groupIdStr,
+          ffcv_season_id: seasonId,
+          ffcv_competition_id: competitionIdStr,
+          matchday: 1,
+          position: idx + 1,
+          team_ffcv_id: String(t.Id),
+          team_name: t.Nombre || 'Equipo',
+          shield_url: t.Escudo ? `https://apuntamelo.com/escudos/${t.Escudo}` : null,
+          points: Number(t.Puntos) || 0,
+          played: Number(t.PJ) || 0,
+          won: Number(t.Victorias) || 0,
+          drawn: Number(t.Empates) || 0,
+          lost: Number(t.Derrotas) || 0,
+          goals_for: Number(t.GF) || 0,
+          goals_against: Number(t.GC) || 0,
+          goal_difference: (Number(t.GF) || 0) - (Number(t.GC) || 0),
+          penalty_points: 0,
+          home_played: 0,
+          home_won: 0,
+          home_drawn: 0,
+          home_lost: 0,
+          away_played: 0,
+          away_won: 0,
+          away_drawn: 0,
+          away_lost: 0,
+          home_points: 0,
+          away_points: 0,
+          updated_at: new Date().toISOString()
+        }));
+
+        const { error: sErr } = await supabase
+          .from('ffcv_standings')
+          .upsert(standingRecords, { onConflict: 'ffcv_group_id,matchday,team_ffcv_id' });
+
+        if (sErr) {
+          errors.push(`Error al guardar clasificación en ffcv_standings: ${sErr.message}`);
+        } else {
+          standingsUpdated = standingRecords.length;
+        }
       }
 
       // 2b. Sincronizar Ficha Completa del Equipo (Plantilla, Pichichi, Puntuación Fantasy, Valores, Logros)
@@ -537,6 +546,8 @@ export async function syncApuntameloTeam(
       } catch (infoErr: any) {
         console.warn(`[syncApuntameloTeam] Error no bloqueante al obtenerInfoEquipo para ${team.name}:`, infoErr.message);
       }
+    } else {
+      errors.push(`Respuesta de clasificación inválida o sin Json_clasificacion para ligaId=${config.ligaId}`);
     }
   } catch (err: any) {
     errors.push(`Error al consultar clasificación en Apúntamelo: ${err.message}`);
@@ -699,30 +710,34 @@ export async function syncApuntameloTeam(
             .in('ffcv_match_id', orphanIds);
         }
       }
+    } else {
+      errors.push(`Respuesta de partidos vacía o inválida desde Apúntamelo para grupo=${config.grupoId}`);
     }
   } catch (err: any) {
     errors.push(`Error al obtener partidos del grupo en Apúntamelo: ${err.message}`);
   }
 
-  // 4. Upsert en ffcv_groups (metadatos del grupo)
-  try {
-    const groupRecord: FFCVGroupRecord = {
-      ffcv_season_id: seasonId,
-      ffcv_competition_id: competitionIdStr,
-      ffcv_group_id: groupIdStr,
-      season_name: 'Temporada 26/27',
-      competition_name: 'Liga Brave',
-      group_name: config.groupName,
-      total_matchdays: totalMatchdays || 22,
-      total_teams: totalTeams || 11,
-      last_synced_at: new Date().toISOString()
-    };
+  // 4. Upsert en ffcv_groups (metadatos del grupo) — solo si al menos clasificación o partidos se sincronizaron
+  if (standingsUpdated > 0 || matchesUpdated > 0) {
+    try {
+      const groupRecord: FFCVGroupRecord = {
+        ffcv_season_id: seasonId,
+        ffcv_competition_id: competitionIdStr,
+        ffcv_group_id: groupIdStr,
+        season_name: 'Temporada 26/27',
+        competition_name: 'Liga Brave',
+        group_name: config.groupName,
+        total_matchdays: totalMatchdays || 22,
+        total_teams: totalTeams || 11,
+        last_synced_at: new Date().toISOString()
+      };
 
-    await supabase
-      .from('ffcv_groups')
-      .upsert(groupRecord, { onConflict: 'ffcv_season_id,ffcv_competition_id,ffcv_group_id' });
-  } catch (err: any) {
-    console.warn('[syncApuntameloTeam] Error actualizando ffcv_groups:', err.message);
+      await supabase
+        .from('ffcv_groups')
+        .upsert(groupRecord, { onConflict: 'ffcv_season_id,ffcv_competition_id,ffcv_group_id' });
+    } catch (err: any) {
+      console.warn('[syncApuntameloTeam] Error actualizando ffcv_groups:', err.message);
+    }
   }
 
   // 5. Volcar y actualizar los partidos del Sporting Saladar en la tabla interna `partidos`

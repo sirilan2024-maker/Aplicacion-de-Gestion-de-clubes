@@ -4,6 +4,8 @@ import React, { useEffect, useState, useMemo } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { Trophy, ShieldCheck, AlertCircle, RefreshCw, Calendar, ChevronDown, ChevronUp, Home, Plane, Award } from "lucide-react";
 import { FFCVStandingRecord } from "@/lib/ffcv/types";
+import { syncTeamFFCVAction } from "@/app/actions/ffcv-actions";
+import { getBraveTeamIdFromGroup, prefetchApuntameloCacheClient, shouldAutoSyncBrave } from "@/lib/apuntamelo/client-prefetch";
 
 interface FFCVStandingsProps {
   ffcvGroupId?: string | null;
@@ -55,6 +57,39 @@ export function FFCVStandings({
             const jSet = Array.from(new Set(data.map((s: any) => s.matchday))).sort((a: any, b: any) => a - b);
             if (jSet.length > 0) {
               setSelectedJornada(jSet[jSet.length - 1] as number);
+            }
+
+            // Auto-sincronización silenciosa en segundo plano para Liga Brave (cooldown global 30 min)
+            const braveTeamId = getBraveTeamIdFromGroup(ffcvGroupId);
+            if (braveTeamId) {
+              const latestUpdatedAt = data.reduce((max: string | null, row: any) => {
+                if (!row.updated_at) return max;
+                return !max || row.updated_at > max ? row.updated_at : max;
+              }, null as string | null);
+
+              if (shouldAutoSyncBrave(latestUpdatedAt, braveTeamId)) {
+                (async () => {
+                  try {
+                    const apuntameloCache = await prefetchApuntameloCacheClient(braveTeamId);
+                    if (Object.keys(apuntameloCache).length === 0) return;
+                    const syncRes = await syncTeamFFCVAction(braveTeamId, { apuntameloCache });
+                    if (syncRes.success) {
+                      const { data: freshData } = await supabase
+                        .from("ffcv_standings")
+                        .select("*")
+                        .eq("ffcv_group_id", ffcvGroupId)
+                        .neq("ffcv_season_id", "21")
+                        .order("matchday", { ascending: true })
+                        .order("position", { ascending: true });
+                      if (freshData && freshData.length > 0) {
+                        setStandings(freshData as FFCVStandingRecord[]);
+                      }
+                    }
+                  } catch {
+                    // Silencioso: no bloquear la UI si el usuario no tiene permisos o falla la red
+                  }
+                })();
+              }
             }
             return;
           }

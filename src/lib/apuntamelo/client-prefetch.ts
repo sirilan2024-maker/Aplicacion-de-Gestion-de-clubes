@@ -3,6 +3,7 @@
 const DEFAULT_PROXY_URL = 'https://apuntamelo-proxy.sirilan2024.workers.dev';
 const MAX_PAYLOAD_BYTES = 850_000; // Seguro bajo el límite de 1 MB de Next.js Server Actions
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+const AUTO_SYNC_COOLDOWN_MS = 30 * 60 * 1000; // Cooldown global de 30 minutos
 
 interface BraveTeamUrls {
   teamId: string;
@@ -28,6 +29,47 @@ const BRAVE_TEAMS: BraveTeamUrls[] = [
     teamApuntameloId: 33383,
   },
 ];
+
+export function getBraveTeamIdFromGroup(ffcvGroupId?: string | null): string | null {
+  if (!ffcvGroupId) return null;
+  const match = BRAVE_TEAMS.find((t) => String(t.grupoId) === String(ffcvGroupId));
+  return match ? match.teamId : null;
+}
+
+/**
+ * Comprueba si procede lanzar una auto-sincronización silenciosa en segundo plano
+ * respetando un cooldown global de 30 minutos (según updated_at en BD) y un bloqueo
+ * en sessionStorage para evitar ejecuciones duplicadas en la misma pestaña.
+ */
+export function shouldAutoSyncBrave(
+  lastUpdatedIso?: string | null,
+  teamId?: string | null
+): boolean {
+  if (!teamId || typeof window === 'undefined') return false;
+  const isBrave = BRAVE_TEAMS.some((t) => t.teamId === teamId);
+  if (!isBrave) return false;
+
+  const now = Date.now();
+  if (lastUpdatedIso) {
+    const lastMs = new Date(lastUpdatedIso).getTime();
+    if (!Number.isNaN(lastMs) && now - lastMs < AUTO_SYNC_COOLDOWN_MS) {
+      return false;
+    }
+  }
+
+  const lockKey = `brave_autosync_ts_${teamId}`;
+  try {
+    const lastLocal = Number(window.sessionStorage.getItem(lockKey) || '0');
+    if (lastLocal > 0 && now - lastLocal < AUTO_SYNC_COOLDOWN_MS) {
+      return false;
+    }
+    window.sessionStorage.setItem(lockKey, String(now));
+  } catch {
+    // Ignore storage errors in private mode
+  }
+
+  return true;
+}
 
 async function fetchProxyJson(targetUrl: string): Promise<any | null> {
   const controller = new AbortController();

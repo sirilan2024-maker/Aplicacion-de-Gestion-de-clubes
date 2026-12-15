@@ -13,7 +13,7 @@ import { ManageMatchModal } from "@/components/features/matches/ManageMatchModal
 import { useExport } from "@/components/providers/ExportContext"
 import { createClient } from "@/lib/supabase/client"
 import { syncTeamFFCVAction } from "@/app/actions/ffcv-actions"
-import { prefetchApuntameloCacheClient } from "@/lib/apuntamelo/client-prefetch"
+import { prefetchApuntameloCacheClient, shouldAutoSyncBrave } from "@/lib/apuntamelo/client-prefetch"
 
 interface TeamMatchesViewProps {
   teamId: string;
@@ -135,6 +135,40 @@ export function TeamMatchesView({
     teamName?.toLowerCase().includes('infantil b') ||
     teamName?.toLowerCase().includes('cadete b')
   );
+
+  // Auto-sincronización silenciosa al entrar en Partidos de Liga Brave (cooldown global 30 min)
+  useEffect(() => {
+    if (!teamId || !isLigaBrave) return;
+    if (!shouldAutoSyncBrave(serverTeamData?.ffcv_last_synced_at, teamId)) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const apuntameloCache = await prefetchApuntameloCacheClient(teamId);
+        if (cancelled || Object.keys(apuntameloCache).length === 0) return;
+        const res = await syncTeamFFCVAction(teamId, { apuntameloCache });
+        if (!cancelled && res.success) {
+          setSyncRefreshTrigger((prev) => prev + 1);
+          const supabase = createClient();
+          const { data: updatedMatches } = await supabase
+            .from("partidos")
+            .select("*, equipo:teams(name, category, color)")
+            .eq("equipo_id", teamId)
+            .neq("season_id", "584f508a-fc1a-4339-b5b2-4296ffde2f4c")
+            .order("fecha_hora", { ascending: true });
+          if (!cancelled && updatedMatches) {
+            setData((prev) => ({ ...prev, matches: updatedMatches }));
+          }
+        }
+      } catch {
+        // Silencioso en segundo plano
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [teamId, isLigaBrave, serverTeamData?.ffcv_last_synced_at]);
 
   const handleSyncFFCV = async () => {
     if (!teamId || isSyncing) return

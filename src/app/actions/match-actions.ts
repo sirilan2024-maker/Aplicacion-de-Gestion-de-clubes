@@ -1621,14 +1621,17 @@ export async function updatePlayerCardsInMatch(matchId: string, playerId: string
 }
 
 
-export async function getPublicMatchEvents(matchId: string) {
+export async function getPublicMatchEvents(matchId: string, apuntameloCache?: Record<string, any>) {
   const supabase = await createAdminClient()
 
   try {
-    const [{ syncApuntameloLiveMatchesIfNeeded }, { syncFFCVLiveMatchesIfNeeded }] = await Promise.all([
+    const [{ syncApuntameloLiveMatchesIfNeeded, injectApuntameloCache }, { syncFFCVLiveMatchesIfNeeded }] = await Promise.all([
       import('@/lib/apuntamelo/sync'),
       import('@/lib/ffcv/acta-sync')
     ])
+    if (apuntameloCache && typeof apuntameloCache === 'object' && Object.keys(apuntameloCache).length > 0) {
+      injectApuntameloCache(apuntameloCache, 60 * 1000)
+    }
     await Promise.all([
       syncApuntameloLiveMatchesIfNeeded(supabase, matchId),
       syncFFCVLiveMatchesIfNeeded(supabase, matchId)

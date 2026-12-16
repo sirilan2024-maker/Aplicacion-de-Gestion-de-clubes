@@ -166,3 +166,42 @@ export async function prefetchApuntameloCacheClient(
 
   return cache;
 }
+
+/**
+ * Pre-descarga en el navegador del usuario (IP en España) los datos en directo
+ * de un partido concreto de Liga Brave (solo si está dentro de la ventana live: -2h a +14h).
+ */
+export async function prefetchApuntameloLiveMatchClient(
+  actaOficialUrl?: string | null,
+  fechaHora?: string | null
+): Promise<Record<string, any> | undefined> {
+  if (!actaOficialUrl || typeof actaOficialUrl !== 'string') return undefined;
+  const idMatch = actaOficialUrl.match(/apuntamelo\.com\/partido\/(\d+)/i);
+  if (!idMatch) return undefined;
+
+  if (fechaHora) {
+    const matchMs = new Date(fechaHora).getTime();
+    if (!Number.isNaN(matchMs)) {
+      const diffHours = (Date.now() - matchMs) / (1000 * 60 * 60);
+      if (diffHours < -2 || diffHours > 14) return undefined;
+    }
+  }
+
+  const mid = idMatch[1];
+  const urls = [
+    `https://apuntamelo.com/obtenerInfoPartido?id=${mid}`,
+    `https://apuntamelo.com/obtenerNoticiasPartido?id=${mid}`,
+    `https://apuntamelo.com/obtenerGolesPartidoA?id=${mid}`,
+    `https://apuntamelo.com/obtenerGolesPartidoB?id=${mid}`,
+  ];
+
+  const results = await Promise.all(urls.map((u) => fetchProxyJson(u)));
+  const cache: Record<string, any> = {};
+  urls.forEach((u, i) => {
+    if (results[i] !== null && results[i] !== undefined) {
+      cache[u] = results[i];
+    }
+  });
+
+  return Object.keys(cache).length > 0 ? cache : undefined;
+}

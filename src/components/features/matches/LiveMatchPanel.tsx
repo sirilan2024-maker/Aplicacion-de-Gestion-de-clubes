@@ -5,6 +5,7 @@ import { Clock, MapPin, Activity, Calendar, Trophy, ChevronDown, ChevronUp, User
 import { createClient } from "@/lib/supabase/client";
 import { useLiveTimer } from "@/hooks/useLiveTimer";
 import { getPublicMatchEvents } from "@/app/actions/match-actions";
+import { prefetchApuntameloLiveMatchClient } from "@/lib/apuntamelo/client-prefetch";
 
 function formatTime(totalSeconds: number) {
   const m = Math.floor(totalSeconds / 60);
@@ -50,7 +51,11 @@ export function LiveMatchPanel({
     let mounted = true;
 
     async function fetchEvents() {
-      const data = await getPublicMatchEvents(matchId);
+      const apuntameloCache = await prefetchApuntameloLiveMatchClient(
+        initialMatch?.acta_oficial_url,
+        initialMatch?.fecha_hora
+      );
+      const data = await getPublicMatchEvents(matchId, apuntameloCache);
       if (mounted && data) {
         setMatchEvents(data);
         setLoadingEvents(false);

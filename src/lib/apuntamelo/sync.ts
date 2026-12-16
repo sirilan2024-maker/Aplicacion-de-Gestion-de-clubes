@@ -830,14 +830,18 @@ export async function syncApuntameloTeam(
       // Buscar si ya existe este partido en 'partidos'
       const matchExact = findMatchingInternalPartido(existingPartidos || [], sm, rivalName);
 
+      let resolvedMatchId = matchExact ? matchExact.id : null;
+      const isoMs = new Date(isoDateTime).getTime();
+      const isWithinLiveWindow =
+        !Number.isNaN(isoMs) &&
+        nowMs >= isoMs - 15 * 60 * 1000 &&
+        nowMs <= isoMs + (categoryDuration + 30) * 60 * 1000;
+
       const initialEstado = hasScore
-        ? (Number(sm.Validado) === 0 && sm.Inicio ? 'En Curso' : 'Finalizado')
+        ? ((Number(sm.Validado) !== 1 && (Boolean(sm.Inicio) || isWithinLiveWindow)) ? 'En Curso' : 'Finalizado')
         : (isPostponed || (matchExact && (matchExact.estado === 'Aplazado' || matchExact.estado === 'Suspendido' || matchExact.coach_summary?.includes('APLAZADO')))
           ? 'Aplazado'
           : 'Programado');
-
-      let resolvedMatchId = matchExact ? matchExact.id : null;
-      const isoMs = new Date(isoDateTime).getTime();
       const defaultCitacionIso = !isNaN(isoMs)
         ? new Date(isoMs - 60 * 60 * 1000).toISOString()
         : null;

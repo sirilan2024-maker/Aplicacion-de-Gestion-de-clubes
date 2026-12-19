@@ -680,10 +680,17 @@ export async function propagateFfcvMatchesToClubPartidos(customSupabaseClient?: 
         updates.resultado_rival = null;
       }
     }
-    // 1. Caso PARTIDO JUGADO / FINALIZADO
+    // 1. Caso PARTIDO JUGADO / FINALIZADO (o EN CURSO si el acta no está cerrada y sigue en franja horaria)
     else if (isPlayed) {
-      if (pm.estado !== 'Finalizado' || pm.resultado_propio !== sportingScore || pm.resultado_rival !== rivalScore) {
-        updates.estado = 'Finalizado';
+      const matchStartMs = pm.fecha_hora ? new Date(pm.fecha_hora).getTime() : NaN;
+      const isWithinLiveWindow =
+        !Number.isNaN(matchStartMs) &&
+        now.getTime() >= matchStartMs - 15 * 60 * 1000 &&
+        now.getTime() <= matchStartMs + 135 * 60 * 1000;
+      const targetEstado = !fm.is_closed && isWithinLiveWindow ? 'En Curso' : 'Finalizado';
+
+      if (pm.estado !== targetEstado || pm.resultado_propio !== sportingScore || pm.resultado_rival !== rivalScore) {
+        updates.estado = targetEstado;
         updates.resultado_propio = sportingScore;
         updates.resultado_rival = rivalScore;
       }

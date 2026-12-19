@@ -661,6 +661,14 @@ export async function syncApuntameloTeam(
           (Number(m.Jornada) === 1 && (String(m.FK_EquipoLiga_A) === '33383' || String(m.FK_EquipoLiga_B) === '33383'))
         );
 
+        const matchIsoMs = isoDateTime ? new Date(isoDateTime).getTime() : NaN;
+        const isLiveNow =
+          hasScore &&
+          Number(m.Validado) !== 1 &&
+          !Number.isNaN(matchIsoMs) &&
+          nowMs >= matchIsoMs - 15 * 60 * 1000 &&
+          nowMs <= matchIsoMs + 120 * 60 * 1000;
+
         return {
           ffcv_match_id: String(m.Id),
           ffcv_group_id: groupIdStr,
@@ -678,10 +686,10 @@ export async function syncApuntameloTeam(
           away_shield_url: m.Escudo_B || null,
           home_score: finalHomeScore,
           away_score: finalAwayScore,
-          status: hasScore ? 'played' : (isPostponed ? 'postponed' : 'scheduled'),
+          status: isLiveNow ? 'live' : (hasScore ? 'played' : (isPostponed ? 'postponed' : 'scheduled')),
           pitch_name: m.Nombre_campo || null,
           codacta: String(m.Id),
-          is_closed: hasScore,
+          is_closed: hasScore && !isLiveNow,
           raw_data: { source: 'apuntamelo', ...m },
           updated_at: new Date().toISOString()
         };

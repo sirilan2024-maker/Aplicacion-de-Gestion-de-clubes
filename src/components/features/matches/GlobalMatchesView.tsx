@@ -292,15 +292,29 @@ export function GlobalMatchesView({ initialMatches, teams: initialTeams, players
 
       if (tData) setTeams(tData);
 
-      // Cargar convocatorias de los partidos de la temporada seleccionada
+      // Cargar convocatorias de los partidos de la temporada seleccionada (paginado en bloques de 1000 para evitar el límite de PostgREST)
       const mIds = (mData || []).map(m => m.id);
       if (mIds.length > 0) {
-        const { data: convData } = await supabase
-          .from('convocatorias')
-          .select('*')
-          .in('partido_id', mIds)
-          .limit(5000);
-        if (convData) setConvocatorias(convData);
+        const allConvData: any[] = [];
+        let from = 0;
+        const step = 1000;
+        while (true) {
+          const { data: chunk, error: convErr } = await supabase
+            .from('convocatorias')
+            .select('*')
+            .in('partido_id', mIds)
+            .range(from, from + step - 1);
+
+          if (convErr) {
+            console.error('Error reloading convocatorias chunk:', convErr);
+            break;
+          }
+          if (!chunk || chunk.length === 0) break;
+          allConvData.push(...chunk);
+          if (chunk.length < step) break;
+          from += step;
+        }
+        setConvocatorias(allConvData);
       } else {
         setConvocatorias([]);
       }

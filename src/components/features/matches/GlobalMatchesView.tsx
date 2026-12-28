@@ -1,4 +1,6 @@
-"use client";
+"use client"
+
+import { formatMadridDate, formatMadridTime } from "@/lib/format-madrid-date";
 
 import React, { useState, useEffect, useMemo, useCallback } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
@@ -1210,9 +1212,9 @@ export function GlobalMatchesView({ initialMatches, teams: initialTeams, players
                   </div>
                   <div className="text-xs font-bold text-slate-600 flex items-center gap-1.5 shrink-0 ml-auto sm:ml-0">
                     <Clock className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                    <span className="capitalize">{new Date(match.fecha_hora).toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' })}</span>
+                    <span>{formatMadridDate(match.fecha_hora)}</span>
                     <span className="text-slate-300">•</span>
-                    <span>{new Date(match.fecha_hora).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })} h</span>
+                    <span>{formatMadridTime(match.fecha_hora)} h</span>
                   </div>
                 </div>
                 

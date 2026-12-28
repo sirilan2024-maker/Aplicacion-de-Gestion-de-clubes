@@ -1,5 +1,7 @@
 "use client";
 
+import { formatMadridDate, formatMadridDateTime } from "@/lib/format-madrid-date";
+
 import React, { useState, useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -1306,12 +1308,7 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
                     &ldquo;{communications.latestAnnouncement.content}&rdquo;
                   </p>
                   <p className="text-[10px] text-slate-400">
-                    {new Date(communications.latestAnnouncement.createdAt).toLocaleDateString("es-ES", {
-                      day: "numeric",
-                      month: "short",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
+                    {formatMadridDateTime(communications.latestAnnouncement.createdAt)}
                   </p>
                 </div>
               ) : (
@@ -2149,7 +2146,7 @@ export function AdminInicioClient({ initialResult }: AdminInicioClientProps) {
                     : "Fase 1: En tratamiento";
 
                   const injuryDateFormatted = inj.injuryDate
-                    ? new Date(inj.injuryDate).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" })
+                    ? formatMadridDate(inj.injuryDate)
                     : null;
 
                   return (

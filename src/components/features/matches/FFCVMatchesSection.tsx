@@ -1,4 +1,6 @@
-"use client";
+"use client"
+
+import { formatMadridDate } from "@/lib/format-madrid-date";
 
 import React, { useEffect, useState, useMemo } from "react";
 import { createClient } from "@/lib/supabase/client";
@@ -285,7 +287,7 @@ export function FFCVMatchesSection({
 
                   <div className="flex items-center gap-1.5 text-xs font-bold text-slate-500">
                     <Clock className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                    <span>{m.match_date ? new Date(m.match_date).toLocaleDateString("es-ES", { day: "2-digit", month: "2-digit", year: "numeric" }) : "Fecha por definir"}</span>
+                    <span>{m.match_date ? formatMadridDate(m.match_date) : "Fecha por definir"}</span>
                     {m.match_time && (
                       <>
                         <span className="text-slate-300">•</span>

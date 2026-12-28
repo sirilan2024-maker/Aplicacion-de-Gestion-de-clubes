@@ -1,5 +1,7 @@
 "use client"
 
+import { formatMadridDate } from "@/lib/format-madrid-date"
+
 import { useState, useMemo } from "react"
 import Link from "next/link"
 import { 
@@ -760,7 +762,7 @@ export function TeamPostMatchReportsView({
             const hasReport = checkHasReport(match)
             const hasRivalData = Boolean(coachRep.rival_analysis && Object.values(coachRep.rival_analysis).some(v => Boolean(v && String(v).trim())))
             const dateStr = match.fecha_hora 
-              ? new Date(match.fecha_hora).toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' })
+              ? formatMadridDate(match.fecha_hora)
               : 'Fecha sin asignar'
 
             return (

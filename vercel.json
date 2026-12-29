@@ -11,6 +11,10 @@
     {
       "path": "/api/cron/utillero-kits",
       "schedule": "0 8 * * 4"
+    },
+    {
+      "path": "/api/cron/hooper-rpe-purge",
+      "schedule": "0 3 * * *"
     }
   ]
 }

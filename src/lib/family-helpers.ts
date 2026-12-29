@@ -52,6 +52,33 @@ export async function resolveOrAutoLinkFamilyPlayer(userId: string, userEmail?: 
     return directPlayer.id;
   }
 
+  // 2B. Comprobar representación legal acreditada vigente (ACREDITADA_PLENA, no revocada)
+  // Sin escritura automática ni auto-vinculación que pueda conceder acceso indebido.
+  const { data: accreditedRep } = await admin
+    .from("rgpd_representation_accreditations")
+    .select("player_id, accreditation_status, revoked_at")
+    .eq("representative_profile_id", userId)
+    .eq("accreditation_status", "ACREDITADA_PLENA")
+    .is("revoked_at", null)
+    .order("verified_at", { ascending: false, nullsFirst: false })
+    .limit(5);
+
+  if (accreditedRep && accreditedRep.length > 0) {
+    for (const row of accreditedRep) {
+      if (!row?.player_id) continue;
+      const { data: activeMinor } = await admin
+        .from("players")
+        .select("id, status")
+        .eq("id", row.player_id)
+        .neq("status", "inactive")
+        .maybeSingle();
+
+      if (activeMinor?.id) {
+        return activeMinor.id;
+      }
+    }
+  }
+
   // 3. Comprobar relación en player_tutors
   const { data: tutorLink } = await admin
     .from("player_tutors")

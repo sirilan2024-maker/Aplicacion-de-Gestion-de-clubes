@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/client";
 import { DocumentManager } from "@/components/features/admin/DocumentManager";
 import { SecretariaInscripciones } from "@/components/features/admin/SecretariaInscripciones";
+import { HooperRpeConsentAdminPanel } from "@/components/features/admin/HooperRpeConsentAdminPanel";
 import toast from "react-hot-toast";
 import { useSeason } from "@/components/providers/SeasonProvider";
 
@@ -26,12 +27,15 @@ function DocumentManagementContent() {
   const searchParams = useSearchParams();
   const tabParam = searchParams?.get("tab")?.toLowerCase();
 
-  const [activeTab, setActiveTab] = useState<"inscripciones" | "documentos">(() => {
+  const [activeTab, setActiveTab] = useState<"inscripciones" | "documentos" | "rgpd-hooper">(() => {
+    if (tabParam === "rgpd-hooper") return "rgpd-hooper";
     return tabParam === "documentos" || tabParam === "expedientes" ? "documentos" : "inscripciones";
   });
 
   useEffect(() => {
-    if (tabParam === "documentos" || tabParam === "expedientes") {
+    if (tabParam === "rgpd-hooper") {
+      setActiveTab("rgpd-hooper");
+    } else if (tabParam === "documentos" || tabParam === "expedientes") {
       setActiveTab("documentos");
     } else if (tabParam === "inscripciones") {
       setActiveTab("inscripciones");
@@ -232,11 +236,24 @@ function DocumentManagementContent() {
             <FolderOpen size={15} />
             Gestor Documental DNI
           </button>
+          <button
+            onClick={() => setActiveTab("rgpd-hooper")}
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+              activeTab === "rgpd-hooper"
+                ? "bg-white text-indigo-700 shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <FileText size={15} />
+            RGPD Hooper/RPE
+          </button>
         </div>
       </div>
 
       {activeTab === "inscripciones" ? (
         <SecretariaInscripciones />
+      ) : activeTab === "rgpd-hooper" ? (
+        <HooperRpeConsentAdminPanel />
       ) : (
         <>
           {/* ====== MASS DOWNLOAD PANEL ====== */}

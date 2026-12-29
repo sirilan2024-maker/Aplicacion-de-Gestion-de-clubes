@@ -400,9 +400,9 @@ export async function deletePlayerAction(playerId: string) {
     }
 
     const userRole = (context.profile.role || "").toLowerCase();
-    const isStaff = ADMIN_ROLES.some(r => r.toLowerCase() === userRole) || COACH_ROLES.some(r => r.toLowerCase() === userRole);
-    if (!isStaff) {
-      return { success: false, error: { message: "Solo los administradores y técnicos autorizados pueden eliminar jugadores" } };
+    const isAdmin = ADMIN_ROLES.some(r => r.toLowerCase() === userRole) || userRole === 'secretaria' || userRole === 'secretario';
+    if (!isAdmin) {
+      return { success: false, error: { message: "Solo administración o secretaría del club pueden ejecutar la supresión definitiva de jugadores" } };
     }
 
     const adminClient = createAdminClient();
@@ -411,8 +411,28 @@ export async function deletePlayerAction(playerId: string) {
       return { success: false, error: { message: access.reason || "No autorizado para eliminar este jugador" } };
     }
 
-    // 1. Manually cascade delete from all related child tables in parallel to prevent FK constraint errors
+    // 1. Intentar primero la RPC transaccional de retención/supresión (respeta ON DELETE RESTRICT -> legal_hold_erased)
+    const { data: rpcResult, error: rpcError } = await adminClient.rpc('purge_player_performance_data', {
+      p_club_id: context.profile.club_id,
+      p_player_id: playerId,
+      p_mode: 'manual_erasure',
+      p_erasure_request_id: null,
+      p_reason_code: 'RGPD_PROOF',
+      p_legal_ref: null,
+      p_dry_run: false,
+    });
+
+    if (!rpcError && rpcResult) {
+      revalidatePath('/dashboard/club/miembros');
+      revalidatePath('/dashboard/club/miembros/archivo');
+      revalidatePath('/dashboard/equipos');
+      return { success: true, erasureMode: rpcResult.erasure_mode };
+    }
+
+    // 2. Fallback compatible si la migración 09 aún no está desplegada en el entorno:
+    //    incluye explícitamente player_training_metrics antes del borrado físico.
     const cascadeDeletions = [
+      adminClient.from('player_training_metrics').delete().eq('player_id', playerId),
       adminClient.from('attendance').delete().eq('player_id', playerId),
       adminClient.from('convocatorias').delete().eq('player_id', playerId),
       adminClient.from('partidos_convocados').delete().eq('player_id', playerId),
@@ -431,7 +451,6 @@ export async function deletePlayerAction(playerId: string) {
     ];
     await Promise.allSettled(cascadeDeletions);
 
-    // 2. Hard delete from players table
     const { error } = await adminClient
       .from('players')
       .delete()

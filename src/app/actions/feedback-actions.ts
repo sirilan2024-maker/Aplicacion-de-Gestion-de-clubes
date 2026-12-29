@@ -3,6 +3,18 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAuthenticatedContext, canUserAccessPlayer } from "@/lib/auth-helpers";
 import { validateTrainingFeedbackInputs, isConfirmedAttendanceStatus } from "@/lib/performance/minutes-service";
+import {
+  authorizeHooperRpeByVerifiedTokenOrSessionCore,
+  sanitizeHooperRpeErrorLog,
+} from "@/lib/performance/hooper-rpe-governance";
+import {
+  isGlobalHealthCollectionEmergencyStopped,
+  isTeamHealthCollectionAllowed,
+} from "@/lib/performance/team-health-config";
+import {
+  verifyPlayerHealthCollectionConsent,
+  HOOPER_RPE_CONSENT_PURPOSE,
+} from "@/lib/performance/health-consent-guard";
 import crypto from "crypto";
 
 export interface SubmitTrainingFeedbackOptions {
@@ -159,10 +171,12 @@ export async function submitTrainingFeedback(
     }
 
     // Nivel B: Token individual firmado con caducidad
+    let usedVerifiedHmacToken = false;
     if (!isAuthorized && options?.token && options?.tokenExp) {
       const tokenValid = await verifyFeedbackToken('rpe', eventId, playerId, options.tokenExp, options.token);
       if (tokenValid) {
         isAuthorized = true;
+        usedVerifiedHmacToken = true;
       }
     }
 
@@ -171,6 +185,31 @@ export async function submitTrainingFeedback(
         success: false,
         persistenceStatus: 'failed',
         error: "Acceso no autorizado. Inicia sesión o utiliza tu enlace personal de convocatoria."
+      };
+    }
+
+    // 5b. Gobernanza estricta Hooper/RPE en servidor (NO confiar en RLS con adminClient ni en tokens previos):
+    //     revalida flag independiente, 18+, fecha de nacimiento, equipo + DPO ref, consentimiento y revocación.
+    const rpeGov = await authorizeHooperRpeByVerifiedTokenOrSessionCore(
+      {
+        clubId: eventClubId,
+        teamId: eventTeamId,
+        playerId,
+        channel: 'rpe',
+        operation: 'write',
+        verifiedTokenPlayerId: usedVerifiedHmacToken ? playerId : null,
+      },
+      {
+        getAuthenticatedContext: async () => ({ context, error: undefined }),
+        createAdminClient: () => adminClient,
+      }
+    );
+
+    if (!rpeGov.allowed) {
+      return {
+        success: false,
+        persistenceStatus: 'failed',
+        error: rpeGov.reason || "Operación RPE bloqueada por política RGPD / control de edad 18+."
       };
     }
 
@@ -290,7 +329,7 @@ export async function submitTrainingFeedback(
         .maybeSingle();
 
       if (fetchFeedbackErr) {
-        console.warn("[submitTrainingFeedback] player_session_feedback no disponible:", fetchFeedbackErr.message);
+        sanitizeHooperRpeErrorLog('SUBMIT_TRAINING_FEEDBACK_FETCH', fetchFeedbackErr);
         feedbackWarning = "La valoración principal se guardó, pero la autoevaluación detallada está pendiente de migración.";
       } else {
         const sessionPayload: Record<string, any> = {
@@ -318,7 +357,7 @@ export async function submitTrainingFeedback(
             .eq('id', existingSessionFeedback.id);
 
           if (updFeedErr) {
-            console.warn("[submitTrainingFeedback] Error actualizando player_session_feedback:", updFeedErr.message);
+            sanitizeHooperRpeErrorLog('SUBMIT_TRAINING_FEEDBACK_UPDATE', updFeedErr);
             feedbackWarning = "El esfuerzo se guardó, pero la ficha de sesión no pudo actualizarse.";
           } else {
             sessionFeedbackSaved = true;
@@ -328,7 +367,7 @@ export async function submitTrainingFeedback(
           sessionPayload.source = 'player_feedback';
           const { error: insFeedErr } = await adminClient.from('player_session_feedback').insert(sessionPayload);
           if (insFeedErr) {
-            console.warn("[submitTrainingFeedback] Error insertando player_session_feedback:", insFeedErr.message);
+            sanitizeHooperRpeErrorLog('SUBMIT_TRAINING_FEEDBACK_INSERT', insFeedErr);
             feedbackWarning = "El esfuerzo se guardó, pero la ficha de sesión no pudo insertarse.";
           } else {
             sessionFeedbackSaved = true;
@@ -352,7 +391,7 @@ export async function submitTrainingFeedback(
             }, { onConflict: 'player_id,event_id,timing' });
 
           if (incErr) {
-            console.warn("[submitTrainingFeedback] Error registrando molestia post_session:", incErr.message);
+            sanitizeHooperRpeErrorLog('SUBMIT_TRAINING_FEEDBACK_DISCOMFORT', incErr);
             feedbackWarning = feedbackWarning 
               ? `${feedbackWarning} La molestia no se pudo registrar.`
               : "La valoración se guardó, pero la molestia reportada no se pudo asociar.";
@@ -362,7 +401,7 @@ export async function submitTrainingFeedback(
         }
       }
     } catch (feedbackErr: any) {
-      console.warn("[submitTrainingFeedback] Excepción en player_session_feedback (tolerancia a fallos):", feedbackErr?.message || feedbackErr);
+      sanitizeHooperRpeErrorLog('SUBMIT_TRAINING_FEEDBACK_EXCEPTION', feedbackErr);
       feedbackWarning = "Métricas registradas; tabla de sesión complementaria pendiente.";
     }
 
@@ -496,10 +535,12 @@ export async function submitDailyWellness(params: SubmitDailyWellnessParams): Pr
       }
     }
 
+    let usedVerifiedHmacToken = false;
     if (!isAuthorized && options?.token && options?.tokenExp) {
       const tokenValid = await verifyFeedbackToken('wellness', eventId, playerId, options.tokenExp, options.token);
       if (tokenValid) {
         isAuthorized = true;
+        usedVerifiedHmacToken = true;
       }
     }
 
@@ -508,6 +549,30 @@ export async function submitDailyWellness(params: SubmitDailyWellnessParams): Pr
         success: false,
         persistenceStatus: 'failed',
         error: "Acceso no autorizado. Inicia sesión o utiliza tu enlace personal de bienestar."
+      };
+    }
+
+    // 5b. Gobernanza estricta Hooper/RPE en servidor (invalida tokens HMAC post-revocación y bloquea menores <18)
+    const hooperGov = await authorizeHooperRpeByVerifiedTokenOrSessionCore(
+      {
+        clubId: eventClubId,
+        teamId: eventTeamId,
+        playerId,
+        channel: 'hooper',
+        operation: 'write',
+        verifiedTokenPlayerId: usedVerifiedHmacToken ? playerId : null,
+      },
+      {
+        getAuthenticatedContext: async () => ({ context, error: undefined }),
+        createAdminClient: () => adminClient,
+      }
+    );
+
+    if (!hooperGov.allowed) {
+      return {
+        success: false,
+        persistenceStatus: 'failed',
+        error: hooperGov.reason || "Operación Hooper bloqueada por política RGPD / control de edad 18+."
       };
     }
 
@@ -536,7 +601,7 @@ export async function submitDailyWellness(params: SubmitDailyWellnessParams): Pr
       .maybeSingle();
 
     if (fetchBaselineErr) {
-      console.warn("[submitDailyWellness] Error al consultar player_daily_wellness:", fetchBaselineErr.message);
+      sanitizeHooperRpeErrorLog('SUBMIT_DAILY_WELLNESS_FETCH', fetchBaselineErr);
     }
 
     let baselineToUse = existingBaseline;
@@ -577,7 +642,7 @@ export async function submitDailyWellness(params: SubmitDailyWellnessParams): Pr
             .maybeSingle();
 
           if (!concurrentBaseline || reloadErr) {
-            console.error("[submitDailyWellness] Conflicto 23505 pero no se pudo recuperar la fila basal:", reloadErr?.message || reloadErr);
+            sanitizeHooperRpeErrorLog('SUBMIT_DAILY_WELLNESS_CONFLICT_RELOAD', reloadErr);
             return { success: false, persistenceStatus: 'uncertain', error: "Conflicto de concurrencia al registrar bienestar. Inténtalo nuevamente." };
           }
 
@@ -859,16 +924,66 @@ export async function getAuthorizedTeamWellnessSummary(
       // Degradación segura si no hay eventos o tabla de asistencia en entornos de prueba
     }
 
-    // 5. Consultar player_daily_wellness acotado estrictamente a los jugadores de este equipo
+    // 5. Gobernanza obligatoria en servidor antes de consultar player_daily_wellness con adminClient
+    if (isGlobalHealthCollectionEmergencyStopped()) {
+      return {
+        success: false,
+        canViewDiscomfort: false,
+        entries: [],
+        confirmedPlayerIds,
+        error: 'Consulta de bienestar (Hooper) detenida por el interruptor global del servidor.',
+      };
+    }
+
+    const teamHooperAllowed = await isTeamHealthCollectionAllowed(
+      teamData.club_id,
+      teamId,
+      'hooper',
+      undefined,
+      adminClient
+    );
+    if (!teamHooperAllowed.allowed) {
+      return {
+        success: false,
+        canViewDiscomfort: false,
+        entries: [],
+        confirmedPlayerIds,
+        error: teamHooperAllowed.reason || 'Equipo no habilitado para lectura de Hooper.',
+      };
+    }
+
+    // Revalidar consentimiento vigente y 18+ por jugador (excluye revocados, menores y DOB ausente)
+    const eligiblePlayerIds: string[] = [];
+    for (const pid of teamPlayerIds) {
+      const cRes = await verifyPlayerHealthCollectionConsent({
+        clubId: teamData.club_id,
+        playerId: pid,
+        channel: 'hooper',
+        purpose: HOOPER_RPE_CONSENT_PURPOSE,
+        agePolicy: {
+          adultAgeThreshold: 18,
+          requireVerifiedRepresentationForMinors: true,
+          blockMinorsEvenWithAccreditation: true,
+        },
+        adminClient,
+      });
+      if (cRes.allowed) eligiblePlayerIds.push(pid);
+    }
+
+    if (eligiblePlayerIds.length === 0) {
+      return { success: true, canViewDiscomfort, entries: [], confirmedPlayerIds };
+    }
+
     const { data: rows, error: rowsErr } = await adminClient
       .from('player_daily_wellness')
       .select('*')
       .eq('club_id', teamData.club_id)
       .eq('date', date)
-      .in('player_id', teamPlayerIds);
+      .in('player_id', eligiblePlayerIds);
 
     if (rowsErr) {
-      return { success: false, canViewDiscomfort, entries: [], confirmedPlayerIds, error: rowsErr.message };
+      sanitizeHooperRpeErrorLog('GET_TEAM_DAILY_WELLNESS', rowsErr);
+      return { success: false, canViewDiscomfort, entries: [], confirmedPlayerIds, error: 'Error al consultar bienestar del equipo.' };
     }
 
     // 6. Consultar incidencias de molestias complementarias (ej. dobles sesiones) acotadas a los mismos jugadores

@@ -250,6 +250,8 @@ export function evaluateReminderEligibility(params: {
   now?: Date;
   isFormCompleted?: boolean;
   alreadySent?: boolean;
+  hasExplicitHealthConsent?: boolean;
+  consentBlockReason?: string;
 }): ReminderEvaluationResult {
   const { reminderType, schedule, player, now = new Date(), isFormCompleted, alreadySent } = params;
 

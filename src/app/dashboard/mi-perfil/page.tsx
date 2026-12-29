@@ -6,6 +6,8 @@ import { createClient } from "@/lib/supabase/client"
 import { Loader2, Settings, Mail, Lock, ShieldCheck, AlertCircle } from "lucide-react"
 import toast from "react-hot-toast"
 import { NotificationPreferencesCard } from "@/components/features/profile/NotificationPreferencesCard"
+import { HooperRpeConsentCard } from "@/components/features/profile/HooperRpeConsentCard"
+import { FlexibleRgpdConsentsPanel } from "@/components/features/profile/FlexibleRgpdConsentsPanel"
 import { updateUserEmailAction } from "@/app/actions/user-actions"
 
 export default function MiPerfilPage() {
@@ -182,6 +184,12 @@ export default function MiPerfilPage() {
 
       {/* NOTIFICATION PREFERENCES */}
       <NotificationPreferencesCard />
+
+      {/* FLEXIBLE RGPD INDEPENDENT CONSENTS (PERSISTED VIA SERVER ACTIONS) */}
+      <FlexibleRgpdConsentsPanel />
+
+      {/* HOOPER/RPE RGPD V2 CONSENT (ONLY ELIGIBLE 18+ PLAYERS) */}
+      <HooperRpeConsentCard />
     </div>
   )
 }

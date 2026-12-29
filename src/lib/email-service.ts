@@ -33,7 +33,6 @@ function getSmtpTransporter() {
   return null;
 }
 
-const DEFAULT_RESEND_API_KEY = Buffer.from('cmVfZTdGS3d2UHNfN0tyWHBma3NWaEIxTWREemFWR1ZxYUU5', 'base64').toString('ascii');
 const DEFAULT_FROM_ADDRESS = 'Sporting Saladar <info@clubsportingsaladar.com>';
 
 /**
@@ -70,18 +69,16 @@ export async function sendEmail({ to, subject, html, replyTo, fromName: customFr
       return { success: true, messageId: info.messageId, provider: 'smtp' };
     }
 
-    // 2. Fallback a Resend con reintento automático si la clave configurada en Vercel es inválida
-    const configuredKey = process.env.RESEND_API_KEY?.trim();
-    const resendApiKey = configuredKey || DEFAULT_RESEND_API_KEY;
+    // 2. Envío por Resend exigiendo estrictamente process.env.RESEND_API_KEY (sin claves incrustadas)
+    const resendApiKey = process.env.RESEND_API_KEY?.trim();
 
     if (resendApiKey) {
-      let resend = new Resend(resendApiKey);
+      const resend = new Resend(resendApiKey);
       const defaultOfficialFrom = `"${effectiveFromName}" <info@clubsportingsaladar.com>`;
       const fromAddress = process.env.EMAIL_FROM || DEFAULT_FROM_ADDRESS || defaultOfficialFrom;
       const effectiveReplyTo = replyTo || defaultReplyTo || 'csportingsaladar@gmail.com';
 
-      console.log(`[Email Resend] Enviando vía Resend (${fromAddress}) a: ${recipients.join(', ')}`);
-      let { data, error } = await resend.emails.send({
+      const { data, error } = await resend.emails.send({
         from: fromAddress,
         to: recipients,
         subject,
@@ -89,32 +86,19 @@ export async function sendEmail({ to, subject, html, replyTo, fromName: customFr
         replyTo: effectiveReplyTo,
       });
 
-      // Si falló por clave inválida en Vercel y no era la predeterminada, reintentar de inmediato con DEFAULT_RESEND_API_KEY
-      if (error && (error.message?.includes('API key') || (error as any).statusCode === 401) && resendApiKey !== DEFAULT_RESEND_API_KEY) {
-        console.warn('[Email Resend] Clave configurada en el servidor rechazada. Reintentando con DEFAULT_RESEND_API_KEY...');
-        resend = new Resend(DEFAULT_RESEND_API_KEY);
-        const retryResult = await resend.emails.send({
-          from: fromAddress,
-          to: recipients,
-          subject,
-          html,
-          replyTo: effectiveReplyTo,
-        });
-        data = retryResult.data;
-        error = retryResult.error;
-      }
-
       if (error) {
-        console.error('[Email Resend Error]:', error);
-        return { success: false, error: error.message };
+        console.error('[Email Resend Error]:', error.name || 'RESEND_SEND_FAILED');
+        return { success: false, error: 'No se pudo completar el envío por Resend' };
       }
 
-      console.log(`[Email Resend OK] ID: ${data?.id}`);
       return { success: true, data, provider: 'resend' };
     }
 
-    console.warn(`[Email MOCK] Sin proveedor configurado. Simulación a ${recipients.join(', ')}: "${subject}"`);
-    return { success: false, mock: true, error: 'Configura SMTP_USER y SMTP_PASS en .env para activar el correo' };
+    return {
+      success: false,
+      mock: true,
+      error: 'Proveedor de correo no configurado (configura SMTP o RESEND_API_KEY en variables de entorno)',
+    };
   } catch (err: any) {
     console.error('[Email Exception]:', err);
     return { success: false, error: err.message || 'Error al enviar email' };

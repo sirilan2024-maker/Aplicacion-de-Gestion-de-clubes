@@ -93,7 +93,7 @@ export async function createPlayer(formData: FormData) {
   ])
   if (authError) console.error('[PlayersAction] Error autorizaciones:', authError.message)
 
-  revalidatePath('/dashboard/players')
+  revalidatePath('/admin/metodologia/jugadores')
   return { success: true }
 }
 
@@ -133,7 +133,7 @@ export async function deletePlayer(id: string) {
     return { error: error.message }
   }
 
-  revalidatePath('/dashboard/players')
+  revalidatePath('/admin/metodologia/jugadores')
   return { success: true }
 }
 

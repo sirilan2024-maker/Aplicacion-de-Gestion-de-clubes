@@ -1,8 +1,23 @@
 "use server"
 
-import { getAuthenticatedContext, STAFF_ROLES } from "@/lib/auth-helpers"
+import {
+  ADMIN_ROLES,
+  getAuthenticatedContext,
+  getUserAllRoles,
+  STAFF_ROLES,
+} from "@/lib/auth-helpers"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { revalidatePath } from "next/cache"
+import {
+  checkHealthDataCollectionAllowed,
+  evaluateServerHealthAgeEligibility,
+  isAdultsOnlyHealthModeActive,
+} from "@/lib/health-guard"
+import {
+  authorizePlayerClinicalAccess,
+  isValidUuid,
+  manageCoachClinicalPermissionCore,
+} from "@/lib/performance/clinical-coach-permissions"
 
 export interface InjuryUpdateDTO {
   id: string
@@ -59,6 +74,77 @@ export interface CreateInjuryInput {
   estimatedReturnTo?: string | null
 }
 
+async function resolveInjuryClinicalAuthorization(params: {
+  admin: ReturnType<typeof createAdminClient>
+  context: NonNullable<Awaited<ReturnType<typeof getAuthenticatedContext>>["context"]>
+  injuryId: string
+  mode: "read" | "write"
+}) {
+  const { admin, context, injuryId, mode } = params
+  if (mode === "write") {
+    const healthGuard = checkHealthDataCollectionAllowed()
+    if (!healthGuard.allowed) {
+      return {
+        allowed: false as const,
+        error: healthGuard.reason || "Recogida de datos clínicos deshabilitada.",
+        injury: null,
+      }
+    }
+  }
+  const clubId = context.profile.club_id
+  if (!clubId) {
+    return { allowed: false as const, error: "Usuario sin club asignado", injury: null }
+  }
+  if (!isValidUuid(injuryId)) {
+    return { allowed: false as const, error: "ID de lesión inválido", injury: null }
+  }
+
+  const { data: inj, error: injErr } = await admin
+    .from("player_injuries")
+    .select("id, club_id, player_id, status, rts_phase, expected_return_date")
+    .eq("id", injuryId)
+    .eq("club_id", clubId)
+    .maybeSingle()
+
+  if (injErr || !inj) {
+    return { allowed: false as const, error: "Lesión no encontrada o no pertenece a este club", injury: null }
+  }
+
+  if (isAdultsOnlyHealthModeActive()) {
+    const { data: plAge } = await admin
+      .from("players")
+      .select("birth_date")
+      .eq("id", inj.player_id)
+      .eq("club_id", clubId)
+      .maybeSingle()
+    const ageCheck = evaluateServerHealthAgeEligibility(plAge?.birth_date)
+    if (!ageCheck.allowed) {
+      return {
+        allowed: false as const,
+        error: ageCheck.reason || "Acceso clínico bloqueado por política de mayores de 18 años.",
+        injury: null,
+      }
+    }
+  }
+
+  const auth = await authorizePlayerClinicalAccess({
+    adminClient: admin,
+    context,
+    playerId: inj.player_id,
+    mode,
+  })
+
+  if (!auth.allowed || auth.accessLevel !== "full_clinical") {
+    return {
+      allowed: false as const,
+      error: auth.reason || "No tienes permisos clínicos autorizados para acceder a este episodio",
+      injury: inj,
+    }
+  }
+
+  return { allowed: true as const, error: undefined, injury: inj }
+}
+
 /**
  * Obtiene el historial de lesiones de un jugador específico.
  * Estrictamente aislado por club_id derivado de la sesión del usuario.
@@ -66,41 +152,48 @@ export interface CreateInjuryInput {
 export async function getPlayerInjuriesAction(playerId: string): Promise<{
   success: boolean
   injuries?: PlayerInjuryDTO[]
+  operationalAvailability?: {
+    hasActiveInjury: boolean
+    activeCount: number
+    statusLabel: "disponible" | "baja_medica"
+    expectedReturnDate?: string | null
+  }
+  accessLevel?: "full_clinical" | "operational_only" | "denied"
   error?: string
 }> {
   try {
     if (!playerId) {
-      return { success: false, error: "ID de jugador no especificado" }
+      return { success: false, accessLevel: "denied", error: "ID de jugador no especificado" }
     }
 
     const { context, error: authError } = await getAuthenticatedContext()
     if (authError || !context) {
-      return { success: false, error: "No autenticado" }
+      return { success: false, accessLevel: "denied", error: "No autenticado" }
     }
 
     const clubId = context.profile.club_id
     if (!clubId) {
-      return { success: false, error: "Usuario sin club asignado" }
+      return { success: false, accessLevel: "denied", error: "Usuario sin club asignado" }
     }
 
     const supabase = createAdminClient()
 
-    // 1. Validar que el jugador pertenezca estrictamente al mismo club
-    const { data: player, error: playerErr } = await supabase
-      .from("players")
-      .select("id, club_id")
-      .eq("id", playerId)
-      .single()
+    const clinicalAuth = await authorizePlayerClinicalAccess({
+      adminClient: supabase,
+      context,
+      playerId,
+      mode: "read",
+    })
 
-    if (playerErr || !player) {
-      return { success: false, error: "Jugador no encontrado" }
+    if (!clinicalAuth.allowed || clinicalAuth.accessLevel === "denied") {
+      return {
+        success: false,
+        accessLevel: "denied",
+        error: clinicalAuth.reason || "Acceso clínico no autorizado",
+      }
     }
 
-    if (player.club_id !== clubId) {
-      return { success: false, error: "Acceso no autorizado: el jugador pertenece a otro club" }
-    }
-
-    // 2. Consultar lesiones del jugador en este club
+    // Consultar lesiones del jugador en este club
     const { data: injuries, error: injErr } = await supabase
       .from("player_injuries")
       .select("*")
@@ -109,7 +202,25 @@ export async function getPlayerInjuriesAction(playerId: string): Promise<{
       .order("injury_date", { ascending: false })
 
     if (injErr) {
-      return { success: false, error: injErr.message }
+      return { success: false, accessLevel: "denied", error: injErr.message }
+    }
+
+    const activeInjuries = (injuries || []).filter((i) => i.status === "activa")
+    const operationalAvailability = {
+      hasActiveInjury: activeInjuries.length > 0,
+      activeCount: activeInjuries.length,
+      statusLabel: (activeInjuries.length > 0 ? "baja_medica" : "disponible") as "disponible" | "baja_medica",
+      expectedReturnDate: activeInjuries[0]?.expected_return_date || null,
+    }
+
+    // Entrenadores sin permiso clínico explícito: solo disponibilidad operativa, cero diagnósticos/notas
+    if (clinicalAuth.accessLevel === "operational_only") {
+      return {
+        success: true,
+        injuries: [],
+        operationalAvailability,
+        accessLevel: "operational_only",
+      }
     }
 
     // 3. Consultar las evoluciones registradas para estas lesiones
@@ -184,7 +295,12 @@ export async function getPlayerInjuriesAction(playerId: string): Promise<{
       updatedAt: row.updated_at,
     }))
 
-    return { success: true, injuries: mapped }
+    return {
+      success: true,
+      injuries: mapped,
+      operationalAvailability,
+      accessLevel: "full_clinical",
+    }
   } catch (err: any) {
     return { success: false, error: err.message || "Error inesperado al obtener lesiones" }
   }
@@ -201,6 +317,11 @@ export async function createInjuryAction(data: CreateInjuryInput): Promise<{
   error?: string
 }> {
   try {
+    const healthGuard = checkHealthDataCollectionAllowed()
+    if (!healthGuard.allowed) {
+      return { success: false, error: healthGuard.reason }
+    }
+
     const { context, error: authError } = await getAuthenticatedContext()
     if (authError || !context) {
       return { success: false, error: "No autenticado" }
@@ -233,19 +354,32 @@ export async function createInjuryAction(data: CreateInjuryInput): Promise<{
 
     const supabase = createAdminClient()
 
-    // Validar que el jugador pertenece al club del usuario autenticado
-    const { data: player, error: pErr } = await supabase
-      .from("players")
-      .select("id, club_id")
-      .eq("id", data.playerId)
-      .single()
-
-    if (pErr || !player) {
-      return { success: false, error: "Jugador no encontrado" }
+    if (isAdultsOnlyHealthModeActive()) {
+      const { data: plAge } = await supabase
+        .from("players")
+        .select("birth_date")
+        .eq("id", data.playerId)
+        .eq("club_id", clubId)
+        .maybeSingle()
+      const ageCheck = evaluateServerHealthAgeEligibility(plAge?.birth_date)
+      if (!ageCheck.allowed) {
+        return { success: false, error: ageCheck.reason || "Bloqueado por política de mayores de 18 años." }
+      }
     }
 
-    if (player.club_id !== clubId) {
-      return { success: false, error: "Acceso no autorizado: el jugador pertenece a otro club" }
+    // Validar que el jugador pertenece al club y que el actor tiene permiso de escritura clínica
+    const clinicalAuth = await authorizePlayerClinicalAccess({
+      adminClient: supabase,
+      context,
+      playerId: data.playerId,
+      mode: "write",
+    })
+
+    if (!clinicalAuth.allowed) {
+      return {
+        success: false,
+        error: clinicalAuth.reason || "No tienes permisos clínicos autorizados para registrar lesiones",
+      }
     }
 
     // Insertar exclusivamente en player_injuries
@@ -355,20 +489,17 @@ export async function addInjuryUpdateAction(data: {
 
     const supabase = createAdminClient()
 
-    // 1. Obtener la lesión y verificar pertenencia al club
-    const { data: injury, error: injErr } = await supabase
-      .from("player_injuries")
-      .select("id, club_id, expected_return_date")
-      .eq("id", data.injuryId)
-      .single()
-
-    if (injErr || !injury) {
-      return { success: false, error: "Lesión no encontrada" }
+    // 1. Obtener la lesión y verificar pertenencia al club + autorización clínica de escritura
+    const authInj = await resolveInjuryClinicalAuthorization({
+      admin: supabase,
+      context,
+      injuryId: data.injuryId,
+      mode: "write",
+    })
+    if (!authInj.allowed || !authInj.injury) {
+      return { success: false, error: authInj.error || "Acceso clínico no autorizado" }
     }
-
-    if (injury.club_id !== clubId) {
-      return { success: false, error: "Acceso no autorizado: la lesión pertenece a otro club" }
-    }
+    const injury = authInj.injury
 
     // 2. Insertar en player_injury_updates
     const updateRecord = {
@@ -457,20 +588,17 @@ export async function resolveInjuryAction(
 
     const supabase = createAdminClient()
 
-    // 1. Obtener la lesión y verificar pertenencia estricta al club
-    const { data: existing, error: existErr } = await supabase
-      .from("player_injuries")
-      .select("*")
-      .eq("id", injuryId)
-      .single()
-
-    if (existErr || !existing) {
-      return { success: false, error: "Lesión no encontrada" }
+    // 1. Obtener la lesión y verificar pertenencia estricta al club + autorización clínica de escritura
+    const authInj = await resolveInjuryClinicalAuthorization({
+      admin: supabase,
+      context,
+      injuryId,
+      mode: "write",
+    })
+    if (!authInj.allowed || !authInj.injury) {
+      return { success: false, error: authInj.error || "Acceso clínico no autorizado" }
     }
-
-    if (existing.club_id !== clubId) {
-      return { success: false, error: "Acceso no autorizado: la lesión pertenece a otro club" }
-    }
+    const existing = authInj.injury
 
     // 2. Actualizar exclusivamente la fila de la lesión a 'recuperado'
     const returnDateVal = actualReturnDate || new Date().toISOString().split("T")[0]
@@ -592,6 +720,11 @@ export async function registerClinicalInjuryEpisodeAction(
   error?: string
 }> {
   try {
+    const healthGuard = checkHealthDataCollectionAllowed()
+    if (!healthGuard.allowed) {
+      return { success: false, error: healthGuard.reason }
+    }
+
     if (!input.playerId || !input.injuryDate || !input.injuryTypeName) {
       return { success: false, error: "Datos clínicos obligatorios incompletos (jugador, fecha o diagnóstico)." }
     }
@@ -606,12 +739,33 @@ export async function registerClinicalInjuryEpisodeAction(
       return { success: false, error: "Usuario sin club asignado" }
     }
 
-    const role = context.profile.role
-    if (!STAFF_ROLES.includes(role)) {
-      return { success: false, error: "Permisos insuficientes para registrar episodios médicos." }
+    const admin = createAdminClient()
+
+    if (isAdultsOnlyHealthModeActive()) {
+      const { data: plAge } = await admin
+        .from("players")
+        .select("birth_date")
+        .eq("id", input.playerId)
+        .eq("club_id", clubId)
+        .maybeSingle()
+      const ageCheck = evaluateServerHealthAgeEligibility(plAge?.birth_date)
+      if (!ageCheck.allowed) {
+        return { success: false, error: ageCheck.reason || "Bloqueado por política de mayores de 18 años." }
+      }
     }
 
-    const admin = createAdminClient()
+    const clinicalAuth = await authorizePlayerClinicalAccess({
+      adminClient: admin,
+      context,
+      playerId: input.playerId,
+      mode: "write",
+    })
+    if (!clinicalAuth.allowed) {
+      return {
+        success: false,
+        error: clinicalAuth.reason || "Permisos insuficientes para registrar episodios médicos.",
+      }
+    }
 
     // 1. Resolver anatomical_zone_id si se especificó un código
     let anatomicalZoneId: string | null = null
@@ -895,7 +1049,7 @@ export async function getInjuryEpisodeDetailsAction(injuryId: string): Promise<{
 
     const admin = createAdminClient()
 
-    // 1. Obtener lesión maestra
+    // 1. Obtener lesión maestra y verificar permiso clínico de lectura completo
     const { data: inj, error: injErr } = await admin
       .from("player_injuries")
       .select("*")
@@ -904,6 +1058,19 @@ export async function getInjuryEpisodeDetailsAction(injuryId: string): Promise<{
       .single()
 
     if (injErr || !inj) return { success: false, error: "Episodio no encontrado o no pertenece a este club." }
+
+    const clinicalAuth = await authorizePlayerClinicalAccess({
+      adminClient: admin,
+      context,
+      playerId: inj.player_id,
+      mode: "read",
+    })
+    if (!clinicalAuth.allowed || clinicalAuth.accessLevel !== "full_clinical") {
+      return {
+        success: false,
+        error: clinicalAuth.reason || "Acceso clínico no autorizado a los detalles de este episodio.",
+      }
+    }
 
     // 2. Obtener revisiones clínicas
     const { data: exams } = await admin
@@ -1099,6 +1266,16 @@ export async function addInjuryExaminationAction(input: {
 
     const admin = createAdminClient()
 
+    const authInj = await resolveInjuryClinicalAuthorization({
+      admin,
+      context,
+      injuryId: input.injuryId,
+      mode: "write",
+    })
+    if (!authInj.allowed || !authInj.injury) {
+      return { success: false, error: authInj.error || "Permisos clínicos insuficientes" }
+    }
+
     // 1. Insertar examen clínico
     const { error: examErr } = await admin.from("injury_examinations").insert([
       {
@@ -1165,6 +1342,16 @@ export async function addFunctionalAssessmentAction(input: {
 
     const admin = createAdminClient()
 
+    const authInj = await resolveInjuryClinicalAuthorization({
+      admin,
+      context,
+      injuryId: input.injuryId,
+      mode: "write",
+    })
+    if (!authInj.allowed || !authInj.injury) {
+      return { success: false, error: authInj.error || "Permisos clínicos insuficientes" }
+    }
+
     const { error: fErr } = await admin.from("injury_functional_assessments").insert([
       {
         club_id: clubId,
@@ -1211,6 +1398,16 @@ export async function addMedicalTestAction(input: {
 
     const admin = createAdminClient()
 
+    const authInj = await resolveInjuryClinicalAuthorization({
+      admin,
+      context,
+      injuryId: input.injuryId,
+      mode: "write",
+    })
+    if (!authInj.allowed || !authInj.injury) {
+      return { success: false, error: authInj.error || "Permisos clínicos insuficientes" }
+    }
+
     const { error: tErr } = await admin.from("injury_medical_tests").insert([
       {
         club_id: clubId,
@@ -1255,6 +1452,16 @@ export async function addInjuryTreatmentAction(input: {
 
     const admin = createAdminClient()
 
+    const authInj = await resolveInjuryClinicalAuthorization({
+      admin,
+      context,
+      injuryId: input.injuryId,
+      mode: "write",
+    })
+    if (!authInj.allowed || !authInj.injury) {
+      return { success: false, error: authInj.error || "Permisos clínicos insuficientes" }
+    }
+
     const { error: trErr } = await admin.from("injury_treatments").insert([
       {
         club_id: clubId,
@@ -1297,15 +1504,16 @@ export async function transitionInjuryStatusAction(input: {
 
     const admin = createAdminClient()
 
-    // 1. Obtener estado anterior
-    const { data: currentInj } = await admin
-      .from("player_injuries")
-      .select("status, rts_phase, player_id")
-      .eq("id", input.injuryId)
-      .eq("club_id", clubId)
-      .single()
-
-    if (!currentInj) return { success: false, error: "Lesión no encontrada" }
+    const authInj = await resolveInjuryClinicalAuthorization({
+      admin,
+      context,
+      injuryId: input.injuryId,
+      mode: "write",
+    })
+    if (!authInj.allowed || !authInj.injury) {
+      return { success: false, error: authInj.error || "Permisos clínicos insuficientes" }
+    }
+    const currentInj = authInj.injury
 
     // 2. Registrar en injury_status_history
     await admin.from("injury_status_history").insert([
@@ -1417,7 +1625,7 @@ export async function getInjuryRtsDetailsAction(injuryId: string): Promise<{
 
     const admin = createAdminClient()
 
-    // 1. Obtener lesión
+    // 1. Obtener lesión y verificar permiso clínico de lectura completo
     const { data: inj, error: injErr } = await admin
       .from("player_injuries")
       .select("*")
@@ -1426,6 +1634,19 @@ export async function getInjuryRtsDetailsAction(injuryId: string): Promise<{
       .single()
 
     if (injErr || !inj) return { success: false, error: "Episodio no encontrado." }
+
+    const clinicalAuth = await authorizePlayerClinicalAccess({
+      adminClient: admin,
+      context,
+      playerId: inj.player_id,
+      mode: "read",
+    })
+    if (!clinicalAuth.allowed || clinicalAuth.accessLevel !== "full_clinical") {
+      return {
+        success: false,
+        error: clinicalAuth.reason || "Acceso clínico no autorizado a la evolución RTS.",
+      }
+    }
 
     // 2. Obtener sesiones de rehabilitación
     const { data: sessions } = await admin
@@ -1546,6 +1767,16 @@ export async function addRehabilitationSessionAction(input: {
 
     const admin = createAdminClient()
 
+    const authInj = await resolveInjuryClinicalAuthorization({
+      admin,
+      context,
+      injuryId: input.injuryId,
+      mode: "write",
+    })
+    if (!authInj.allowed || !authInj.injury) {
+      return { success: false, error: authInj.error || "Permisos clínicos insuficientes" }
+    }
+
     const { error: sessErr } = await admin.from("injury_rehabilitation_sessions").insert([
       {
         club_id: clubId,
@@ -1592,6 +1823,16 @@ export async function saveRtsMilestoneCriteriaAction(input: {
     if (!clubId) return { success: false, error: "Usuario sin club" }
 
     const admin = createAdminClient()
+
+    const authInj = await resolveInjuryClinicalAuthorization({
+      admin,
+      context,
+      injuryId: input.injuryId,
+      mode: "write",
+    })
+    if (!authInj.allowed || !authInj.injury) {
+      return { success: false, error: authInj.error || "Permisos clínicos insuficientes" }
+    }
 
     // Comprobar si ya existe el hito para esta lesión y etapa
     const { data: existing } = await admin
@@ -1647,13 +1888,16 @@ export async function advanceRtsPhaseAction(input: {
 
     const admin = createAdminClient()
 
-    const { data: currentInj } = await admin
-      .from("player_injuries")
-      .select("status, rts_phase, player_id")
-      .eq("id", input.injuryId)
-      .single()
-
-    if (!currentInj) return { success: false, error: "Lesión no encontrada" }
+    const authInj = await resolveInjuryClinicalAuthorization({
+      admin,
+      context,
+      injuryId: input.injuryId,
+      mode: "write",
+    })
+    if (!authInj.allowed || !authInj.injury) {
+      return { success: false, error: authInj.error || "Permisos clínicos insuficientes" }
+    }
+    const currentInj = authInj.injury
 
     const updatePayload: any = {
       rts_phase: input.newPhase,
@@ -1684,5 +1928,325 @@ export async function advanceRtsPhaseAction(input: {
     return { success: true }
   } catch (err: any) {
     return { success: false, error: err.message || "Error al avanzar fase Return to Sport." }
+  }
+}
+
+/**
+ * Concede o revoca un permiso explícito, individual y revocable para que un entrenador
+ * autorizado consulte información clínica/de lesiones de un jugador específico.
+ * Exclusivo para administradores del club.
+ */
+export async function manageCoachClinicalPermissionAction(input: {
+  action: "grant" | "revoke" | "GRANT" | "REVOKE"
+  coachProfileId: string
+  playerId: string
+  scopePurpose?: string
+  reason?: string
+}): Promise<{
+  success: boolean
+  permission?: any
+  auditEntry?: any
+  error?: string
+}> {
+  try {
+    const { context, error: authError } = await getAuthenticatedContext()
+    if (authError || !context) return { success: false, error: "No autenticado" }
+
+    const clubId = context.profile.club_id
+    if (!clubId) return { success: false, error: "Usuario sin club asignado" }
+
+    const admin = createAdminClient()
+    const normalizedAction = input.action.toUpperCase() === "REVOKE" ? "REVOKE" : "GRANT"
+
+    const result = await manageCoachClinicalPermissionCore(
+      {
+        action: normalizedAction,
+        coachProfileId: input.coachProfileId,
+        playerId: input.playerId,
+        scopePurpose: input.scopePurpose || "Seguimiento clínico autorizado",
+        reason: input.reason,
+      },
+      {
+        getAuthenticatedContext: async () => ({ context }),
+        createAdminClient: () => admin,
+      }
+    )
+
+    if (result.success) {
+      try {
+        revalidatePath(`/dashboard/club/jugador/${input.playerId}`)
+        revalidatePath(`/dashboard/players/${input.playerId}/fisico-lesiones`)
+      } catch {
+        // ignore in non-request contexts
+      }
+    }
+
+    return result
+  } catch (err: any) {
+    return { success: false, error: err.message || "Error gestionando permiso clínico de entrenador." }
+  }
+}
+
+/**
+ * Lista los permisos explícitos de acceso clínico concedidos a entrenadores en el club.
+ * Exclusivo para administradores del club.
+ */
+export async function listCoachClinicalPermissionsAction(filters?: {
+  playerId?: string
+  coachProfileId?: string
+  onlyActive?: boolean
+}): Promise<{
+  success: boolean
+  permissions?: any[]
+  error?: string
+}> {
+  try {
+    const { context, error: authError } = await getAuthenticatedContext()
+    if (authError || !context) return { success: false, error: "No autenticado" }
+
+    const clubId = context.profile.club_id
+    if (!clubId) return { success: false, error: "Usuario sin club asignado" }
+
+    const actorRoles = getUserAllRoles(context)
+    const isAdmin = actorRoles.some((r) => ADMIN_ROLES.includes(r))
+    if (!isAdmin) {
+      return { success: false, error: "Permisos insuficientes: exclusivo para administración del club." }
+    }
+
+    const admin = createAdminClient()
+    let query = admin
+      .from("club_coach_clinical_access_permissions")
+      .select("*")
+      .eq("club_id", clubId)
+      .order("granted_at", { ascending: false })
+
+    if (filters?.playerId) {
+      if (!isValidUuid(filters.playerId)) return { success: false, error: "playerId inválido" }
+      query = query.eq("player_id", filters.playerId)
+    }
+    if (filters?.coachProfileId) {
+      if (!isValidUuid(filters.coachProfileId)) return { success: false, error: "coachProfileId inválido" }
+      query = query.eq("coach_profile_id", filters.coachProfileId)
+    }
+    if (filters?.onlyActive) {
+      query = query.eq("status", "active").is("revoked_at", null)
+    }
+
+    const { data, error } = await query
+    if (error) return { success: false, error: error.message }
+
+    return { success: true, permissions: data || [] }
+  } catch (err: any) {
+    return { success: false, error: err.message || "Error listando permisos clínicos." }
+  }
+}
+
+/**
+ * Consulta la auditoría inmutable de concesiones y revocaciones de permisos clínicos a entrenadores.
+ * Exclusivo para administradores del club.
+ */
+export async function getCoachClinicalAccessAuditAction(filters?: {
+  playerId?: string
+  coachProfileId?: string
+  limit?: number
+}): Promise<{
+  success: boolean
+  auditLogs?: any[]
+  error?: string
+}> {
+  try {
+    const { context, error: authError } = await getAuthenticatedContext()
+    if (authError || !context) return { success: false, error: "No autenticado" }
+
+    const clubId = context.profile.club_id
+    if (!clubId) return { success: false, error: "Usuario sin club asignado" }
+
+    const actorRoles = getUserAllRoles(context)
+    const isAdmin = actorRoles.some((r) => ADMIN_ROLES.includes(r))
+    if (!isAdmin) {
+      return { success: false, error: "Permisos insuficientes: exclusivo para administración del club." }
+    }
+
+    const admin = createAdminClient()
+    let query = admin
+      .from("club_coach_clinical_access_audit")
+      .select("*")
+      .eq("club_id", clubId)
+      .order("occurred_at", { ascending: false })
+      .limit(Math.min(Math.max(filters?.limit || 100, 1), 500))
+
+    if (filters?.playerId) {
+      if (!isValidUuid(filters.playerId)) return { success: false, error: "playerId inválido" }
+      query = query.eq("player_id", filters.playerId)
+    }
+    if (filters?.coachProfileId) {
+      if (!isValidUuid(filters.coachProfileId)) return { success: false, error: "coachProfileId inválido" }
+      query = query.eq("coach_profile_id", filters.coachProfileId)
+    }
+
+    const { data, error } = await query
+    if (error) return { success: false, error: error.message }
+
+    return { success: true, auditLogs: data || [] }
+  } catch (err: any) {
+    return { success: false, error: err.message || "Error consultando auditoría de permisos clínicos." }
+  }
+}
+
+const SAFE_NON_MEDICAL_PLAYER_COLUMNS = [
+  "id",
+  "club_id",
+  "team_id",
+  "first_name",
+  "last_name",
+  "posicion",
+  "dorsal",
+  "birth_date",
+  "email",
+  "phone",
+  "accumulated_minutes",
+  "technical_rating",
+  "status",
+  "avatar_url",
+  "nickname",
+  "join_year",
+  "license_number",
+  "parent_contact",
+  "parent1_name",
+  "parent1_last_name",
+  "parent1_email",
+  "parent1_phone",
+  "parent2_name",
+  "parent2_last_name",
+  "parent2_email",
+  "parent2_phone",
+  "talla_pie",
+  "posicion_principal",
+  "posicion_secundaria",
+  "posicion_gustaria",
+  "pie_dominante",
+  "anos_jugando",
+  "objetivo_temporada",
+  "clubes_anteriores",
+  "is_foreign",
+  "consent_rgpd_at",
+  "consent_tutela_at",
+  "consent_medical_at",
+  "consent_image_at",
+  "is_senior",
+  "user_auth_id",
+  "tutor_id",
+].join(", ")
+
+const CLINICAL_PLAYER_COLUMNS = [
+  "height",
+  "weight",
+  "altura",
+  "peso",
+  "medical_notes",
+  "allergies",
+  "enfermedades",
+  "medicacion",
+  "lesiones",
+  "operaciones",
+  "medical_info",
+  "observaciones_medicas",
+  "sip",
+].join(", ")
+
+/**
+ * Obtiene la ficha del jugador acotada estrictamente al nivel de acceso clínico del actor.
+ * Los entrenadores sin permiso clínico explícito nunca reciben columnas médicas ni antropométricas
+ * desde el servidor.
+ */
+export async function getAuthorizedPlayerProfileAction(
+  playerId: string,
+  deps?: {
+    getAuthenticatedContext?: typeof getAuthenticatedContext
+    createAdminClient?: typeof createAdminClient
+  }
+): Promise<{
+  success: boolean
+  player?: Record<string, any>
+  accessLevel?: "full_clinical" | "operational_only" | "denied"
+  error?: string
+}> {
+  try {
+    if (!playerId || !isValidUuid(playerId)) {
+      return { success: false, accessLevel: "denied", error: "ID de jugador inválido" }
+    }
+
+    const resolveAuth = deps?.getAuthenticatedContext ?? getAuthenticatedContext
+    const { context, error: authError } = await resolveAuth()
+    if (authError || !context) {
+      return { success: false, accessLevel: "denied", error: "No autenticado" }
+    }
+
+    const supabase = (deps?.createAdminClient ?? createAdminClient)()
+    const clinicalAuth = await authorizePlayerClinicalAccess({
+      adminClient: supabase,
+      context,
+      playerId,
+      mode: "read",
+    })
+
+    if (!clinicalAuth.allowed || clinicalAuth.accessLevel === "denied") {
+      return {
+        success: false,
+        accessLevel: "denied",
+        error: clinicalAuth.reason || "No autorizado para consultar la ficha de este jugador",
+      }
+    }
+
+    const selectCols =
+      clinicalAuth.accessLevel === "full_clinical"
+        ? `${SAFE_NON_MEDICAL_PLAYER_COLUMNS}, ${CLINICAL_PLAYER_COLUMNS}`
+        : SAFE_NON_MEDICAL_PLAYER_COLUMNS
+
+    const { data: playerRow, error: pErr } = await supabase
+      .from("players")
+      .select(selectCols)
+      .eq("id", playerId)
+      .eq("club_id", context.profile.club_id)
+      .single()
+
+    if (pErr || !playerRow) {
+      return { success: false, accessLevel: "denied", error: "Jugador no encontrado" }
+    }
+
+    if (clinicalAuth.accessLevel !== "full_clinical") {
+      return {
+        success: true,
+        accessLevel: "operational_only",
+        player: {
+          ...(playerRow as Record<string, any>),
+          height: null,
+          weight: null,
+          altura: null,
+          peso: null,
+          medical_notes: null,
+          allergies: null,
+          enfermedades: null,
+          medicacion: null,
+          lesiones: null,
+          operaciones: null,
+          medical_info: null,
+          observaciones_medicas: null,
+          sip: null,
+        },
+      }
+    }
+
+    return {
+      success: true,
+      accessLevel: "full_clinical",
+      player: playerRow as Record<string, any>,
+    }
+  } catch (err: any) {
+    return {
+      success: false,
+      accessLevel: "denied",
+      error: err?.message || "Error al obtener la ficha autorizada del jugador",
+    }
   }
 }

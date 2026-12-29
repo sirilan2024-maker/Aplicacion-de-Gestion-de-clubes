@@ -103,20 +103,38 @@ export default function RgpdPendientePage() {
       <Toaster />
       <div className="bg-white rounded-2xl shadow-xl max-w-2xl w-full overflow-hidden">
         {/* Header */}
-        <div className="bg-gradient-to-r from-amber-500 to-orange-600 p-6 text-white text-center">
+        <div className="bg-gradient-to-r from-blue-600 to-indigo-700 p-6 text-white text-center">
           <div className="w-14 h-14 bg-white/20 rounded-full flex items-center justify-center mx-auto mb-3">
             <Shield className="w-7 h-7 text-white" />
           </div>
-          <h1 className="text-2xl font-bold">Firma Pendiente</h1>
-          <p className="text-amber-100 mt-1">Debes aceptar la Política de Privacidad para continuar</p>
+          <h1 className="text-2xl font-bold">Información de Privacidad y Consentimientos</h1>
+          <p className="text-blue-100 mt-1">
+            Puedes entrar en la aplicación sin aceptar tratamientos opcionales y decidir individualmente en tu perfil
+          </p>
         </div>
 
         {/* Body */}
         <div className="p-6 space-y-6">
-          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
-            <p className="text-sm text-amber-800">
-              Para poder acceder a la aplicación de <strong>{clubName}</strong>, necesitas aceptar la Política de Protección de Datos de los siguientes jugadores:
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 space-y-2">
+            <p className="text-sm text-blue-900">
+              Tienes disponible la Política de Privacidad de <strong>{clubName}</strong>. El acceso general a la aplicación no exige aceptar consentimientos opcionales (imágenes, RPE u otros).
             </p>
+            <div className="flex flex-wrap gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => router.push("/dashboard")}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
+              >
+                Continuar a la aplicación
+              </button>
+              <button
+                type="button"
+                onClick={() => router.push("/dashboard/mi-perfil")}
+                className="px-4 py-2 rounded-lg border border-blue-300 bg-white text-blue-800 text-sm font-medium hover:bg-blue-50"
+              >
+                Gestionar consentimientos en Mi Perfil
+              </button>
+            </div>
           </div>
 
           {/* Lista de jugadores pendientes */}

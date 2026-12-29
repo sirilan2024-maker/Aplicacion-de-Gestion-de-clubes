@@ -6,6 +6,7 @@ import { GlobalAdminNotifications } from "@/components/features/admin/GlobalAdmi
 import { RgpdGuard } from "@/components/layout/RgpdGuard"
 import { EmailVerificationGuard } from "@/components/layout/EmailVerificationGuard"
 import { PushNotificationBanner } from "@/components/features/notifications/PushNotificationBanner"
+import { RgpdFirstAccessNotice } from "@/components/rgpd/RgpdFirstAccessNotice"
 
 export const metadata: Metadata = {
   title: "Dashboard | Gestión Club Deportivo",
@@ -36,6 +37,7 @@ export default function DashboardLayout({
         <div className="flex-1 p-2 sm:p-4 md:p-8 md:overflow-y-auto w-full md:h-full no-scrollbar">
           <div className="max-w-7xl mx-auto w-full">
             <PushNotificationBanner />
+            <RgpdFirstAccessNotice />
             {children}
           </div>
         </div>

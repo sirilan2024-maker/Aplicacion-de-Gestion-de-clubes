@@ -348,6 +348,7 @@ export function Sidebar({ signOutAction }: { signOutAction?: any }) {
         items: [
           { name: "Tesorería", href: "/dashboard/treasury", icon: Wallet },
           { name: "Secretaría", href: "/admin/secretaria", icon: FolderOpen },
+          { name: "Auditoría RGPD", href: "/dashboard/gestion/auditoria-rgpd", icon: Shield },
           { name: "Configuración del Club", href: "/admin/configuracion", icon: Landmark },
           { name: "Políticas Notificaciones", href: "/admin/configuracion/notificaciones", icon: Bell },
           { name: "Configuracion de roles", href: "/admin/configuracion/roles", icon: Shield },
@@ -366,6 +367,7 @@ export function Sidebar({ signOutAction }: { signOutAction?: any }) {
       {
         label: "SISTEMA",
         items: [
+          { name: "Privacidad y RGPD", href: "/dashboard/privacidad", icon: Shield },
           { name: "Ajustes de Perfil", href: "/dashboard/mi-perfil", icon: Settings },
           { name: "Cerrar sesión", href: "#", icon: LogOut, action: 'logout' }
         ]
@@ -398,6 +400,7 @@ export function Sidebar({ signOutAction }: { signOutAction?: any }) {
             icon: LayoutDashboard 
           },
           { name: "En directo", href: "/live", icon: Trophy },
+          { name: "Privacidad y RGPD", href: "/dashboard/privacidad", icon: Shield },
           { name: "Ajustes", href: "/dashboard/mi-perfil", icon: Settings },
           { name: "Cerrar sesión", href: "#", icon: LogOut, action: 'logout' }
         ]
@@ -424,6 +427,7 @@ export function Sidebar({ signOutAction }: { signOutAction?: any }) {
           { name: "Equipación/Ropa", href: `/dashboard/family/e/${activeFamilyPlayerId}/ropa`, icon: Shirt },
           { name: "Ficha Técnica",href: `/dashboard/family/e/${activeFamilyPlayerId}/ficha`, icon: User },
           { name: "Mi Perfil",    href: `/dashboard/family/e/${activeFamilyPlayerId}/perfil`, icon: User },
+          { name: "Privacidad y RGPD", href: "/dashboard/privacidad", icon: Shield },
           { name: "Añadir Jugador", href: "/dashboard/family/nuevo-jugador", icon: UserPlus },
         ],
       },
@@ -542,6 +546,7 @@ export function Sidebar({ signOutAction }: { signOutAction?: any }) {
       systemItems.push({ name: "Tutorial Inscripción", href: "/tutorial-inscripcion", icon: BookOpen });
     }
     systemItems.push(
+      { name: "Privacidad y RGPD", href: "/dashboard/privacidad", icon: Shield },
       { name: "Ajustes", href: "/dashboard/mi-perfil", icon: Settings },
       { name: "Cerrar sesión", href: "#", icon: LogOut, action: 'logout' as const }
     );

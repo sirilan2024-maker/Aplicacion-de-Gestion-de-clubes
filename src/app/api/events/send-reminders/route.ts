@@ -2,6 +2,14 @@ import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { NotificationService } from '@/lib/notifications/notification-service'
 import { getEventReminderEmailHtml, getConvocationEmailHtml } from '@/lib/email-service'
+import {
+  isGlobalHealthCollectionEmergencyStopped,
+  isTeamHealthCollectionAllowed,
+} from '@/lib/performance/team-health-config'
+import {
+  verifyPlayerHealthCollectionConsent,
+  HOOPER_RPE_CONSENT_PURPOSE,
+} from '@/lib/performance/health-consent-guard'
 
 export async function POST(request: Request) {
   const startTime = Date.now();
@@ -212,26 +220,60 @@ export async function POST(request: Request) {
 
           if (!players || players.length === 0) continue
 
-          // Consultar registros ya completados para esta sesión
-          const { data: completedWellness } = await supabase
-            .from('player_daily_wellness')
-            .select('player_id')
-            .eq('date', training.date)
-            .in('player_id', players.map(p => p.id))
+          // Gobernanza estricta Hooper/RPE en servidor (adminClient bypasea RLS):
+          // si el interruptor global está cerrado o el equipo no tiene Hooper/RPE + DPO ref, omitir sin consultar tablas.
+          if (isGlobalHealthCollectionEmergencyStopped()) continue
+
+          const [teamHooperCfg, teamRpeCfg] = await Promise.all([
+            isTeamHealthCollectionAllowed(clubId, training.team_id, 'hooper', undefined, supabase),
+            isTeamHealthCollectionAllowed(clubId, training.team_id, 'rpe', undefined, supabase),
+          ])
+          if (!teamHooperCfg.allowed && !teamRpeCfg.allowed) continue
+
+          // Filtrar jugadores exclusivamente mayores de 18 años con consentimiento Hooper/RPE vigente (no revocado)
+          const eligiblePlayers: typeof players = []
+          for (const pl of players) {
+            const cRes = await verifyPlayerHealthCollectionConsent({
+              clubId,
+              playerId: pl.id,
+              channel: teamHooperCfg.allowed ? 'hooper' : 'rpe',
+              purpose: HOOPER_RPE_CONSENT_PURPOSE,
+              agePolicy: {
+                adultAgeThreshold: 18,
+                requireVerifiedRepresentationForMinors: true,
+                blockMinorsEvenWithAccreditation: true,
+              },
+              adminClient: supabase,
+            })
+            if (cRes.allowed) eligiblePlayers.push(pl)
+          }
+
+          if (eligiblePlayers.length === 0) continue
+
+          // Consultar registros ya completados solo para jugadores 18+ autorizados
+          const { data: completedWellness } = teamHooperCfg.allowed
+            ? await supabase
+                .from('player_daily_wellness')
+                .select('player_id')
+                .eq('date', training.date)
+                .in('player_id', eligiblePlayers.map(p => p.id))
+            : { data: [] }
 
           const completedWellnessIds = new Set((completedWellness || []).map(w => w.player_id))
 
-          const { data: completedFeedback } = await supabase
-            .from('player_session_feedback')
-            .select('player_id')
-            .eq('event_id', training.id)
-            .in('player_id', players.map(p => p.id))
+          const { data: completedFeedback } = teamRpeCfg.allowed
+            ? await supabase
+                .from('player_session_feedback')
+                .select('player_id')
+                .eq('event_id', training.id)
+                .in('player_id', eligiblePlayers.map(p => p.id))
+            : { data: [] }
 
           const completedFeedbackIds = new Set((completedFeedback || []).map(f => f.player_id))
 
           const performanceNotifications: any[] = []
 
-          for (const player of players) {
+          for (const player of eligiblePlayers) {
             const playerInfo = {
               id: player.id,
               firstName: player.first_name,

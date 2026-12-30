@@ -3,6 +3,8 @@ import { Metadata } from "next";
 import { Suspense } from "react";
 import { createAdminClient } from "@/lib/supabase/server";
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Inscripción de Jugador | ClubManager",
   description: "Formulario de inscripción para nuevos jugadores",

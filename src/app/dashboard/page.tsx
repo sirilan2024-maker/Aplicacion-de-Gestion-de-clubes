@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { COACH_ROLES, getAuthenticatedContext } from "@/lib/auth-helpers";
 import { resolveOrAutoLinkFamilyPlayer } from "@/lib/family-helpers";
 import { DashboardRedirect } from "@/components/layout/DashboardRedirect";
+import { getIndependentModuleState } from "@/lib/performance/module-flags";
 
 async function resolveDashboardTarget(): Promise<string> {
   const { context: ctx } = await getAuthenticatedContext();
@@ -57,6 +58,15 @@ async function resolveDashboardTarget(): Promise<string> {
     return "/dashboard/mis-equipos";
   } else if (role === "metodologo" || role === "metodologia") {
     return "/admin/metodologia";
+  } else if (
+    role === "fisio" ||
+    role === "medico" ||
+    userRoles.includes("fisio") ||
+    userRoles.includes("medico")
+  ) {
+    return getIndependentModuleState("salud_clinica").active
+      ? "/dashboard/salud"
+      : "/dashboard/mi-perfil";
   } else if (role === "utillero") {
     return "/dashboard/utilleria";
   } else if (role === "jugador" || role === "tutor" || role === "familia" || role === "family") {

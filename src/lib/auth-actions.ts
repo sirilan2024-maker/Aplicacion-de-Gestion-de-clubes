@@ -3,6 +3,8 @@ import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import { headers } from 'next/headers'
+import { getIndependentModuleState } from '@/lib/performance/module-flags'
+import { resolvePostLoginDestination } from '@/lib/auth-redirect-helper'
 
 // ─── Existing: Login ──────────────────────────────────────────────────────────
 export async function login(formData: FormData) {
@@ -32,42 +34,24 @@ export async function login(formData: FormData) {
 
   const role = (profile?.role as string) ?? 'coach';
   const roles: string[] = profile?.roles || [];
-  let destination = '/dashboard';
-  if (role === 'admin' || role === 'superadmin') {
-    destination = '/admin/inicio';
-  } else if (role === 'coordinador' || role === 'coordinador_general') {
-    destination = '/admin/coordinador';
-  } else if (role === 'coach' || role === 'entrenador') {
-    destination = '/dashboard/mis-equipos';
-  } else if (role === 'metodologo' || role === 'metodologia') {
-    destination = '/admin/metodologia';
-  } else if (role === 'utillero') {
-    destination = '/dashboard/utilleria';
-  } else if (role === 'jugador') {
-    destination = '/dashboard';
-  } else if (role === 'tutor' || role === 'familia' || role === 'family') {
-    // Check if they have linked children to redirect them straight into the context
+  let linkedTutorPlayerId: string | null = null;
+  if (role === 'tutor' || role === 'familia' || role === 'family') {
     const { data: tutors } = await supabase
       .from('player_tutors')
       .select('player_id')
       .eq('tutor_id', user.id)
       .limit(1)
       .maybeSingle();
-
-    if (tutors && tutors.player_id) {
-      destination = `/dashboard/family/e/${tutors.player_id}/perfil`;
-    } else {
-      destination = '/dashboard/family';
-    }
-  } else if (roles.includes('admin') || roles.includes('superadmin')) {
-    destination = '/admin/inicio';
-  } else if (roles.includes('coordinador') || roles.includes('coordinador_general')) {
-    destination = '/admin/coordinador';
-  } else if (roles.includes('coach') || roles.includes('entrenador')) {
-    destination = '/dashboard/mis-equipos';
-  } else {
-    destination = '/dashboard/mi-perfil';
+    linkedTutorPlayerId = tutors?.player_id ?? null;
   }
+
+  const isClinicalModuleActive = getIndependentModuleState('salud_clinica').active;
+  const destination = resolvePostLoginDestination({
+    role,
+    roles,
+    isClinicalModuleActive,
+    linkedTutorPlayerId,
+  });
 
   revalidatePath('/', 'layout');
   return redirect(destination);

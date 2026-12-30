@@ -8,6 +8,8 @@ import { EmailVerificationGuard } from "@/components/layout/EmailVerificationGua
 import { PushNotificationBanner } from "@/components/features/notifications/PushNotificationBanner"
 import { RgpdFirstAccessNotice } from "@/components/rgpd/RgpdFirstAccessNotice"
 
+export const dynamic = "force-dynamic"
+
 export const metadata: Metadata = {
   title: "Dashboard | Gestión Club Deportivo",
   description: "Panel principal de administración",

@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getExecutiveDashboardAction } from "@/app/actions/club-actions";
 import { AdminInicioClient } from "@/components/features/admin/AdminInicioClient";
+import { getIndependentModuleState } from "@/lib/performance/module-flags";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -29,6 +30,17 @@ export default async function AdminInicioPage() {
     redirect("/admin/metodologia");
   } else if (role === "jugador" || role === "tutor" || role === "familia" || role === "family") {
     redirect("/dashboard/family");
+  } else if (
+    role === "fisio" ||
+    role === "medico" ||
+    roles.includes("fisio") ||
+    roles.includes("medico")
+  ) {
+    redirect(
+      getIndependentModuleState("salud_clinica").active
+        ? "/dashboard/salud"
+        : "/dashboard/mi-perfil"
+    );
   } else if (role === "utillero") {
     redirect("/dashboard/utilleria");
   }

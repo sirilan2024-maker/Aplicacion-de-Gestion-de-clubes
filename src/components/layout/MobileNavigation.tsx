@@ -356,11 +356,10 @@ export function MobileNavigation({ signOutAction }: { signOutAction?: any }) {
       const isAdminAreaAuthorized = allRoles.some((r: any) => ['admin', 'superadmin', 'administrador', 'admin_club', 'coordinador', 'metodologo', 'secretario', 'secretaria'].includes(r));
       const isClinicalStaff = allRoles.some((r: any) => ['fisio', 'medico'].includes(String(r).toLowerCase().trim()));
       const isClinicalOnly = isClinicalStaff && !isSuperAdmin && !isAdminAreaAuthorized;
-      const isClinicalModuleEnabled = process.env.NEXT_PUBLIC_CLINICAL_HEALTH_ENABLED === 'true';
 
       secondaryLinks = secondaryLinks.filter(item => {
         if (isClinicalOnly && item.href === '/dashboard/utilleria') return false;
-        if (item.href.startsWith('/dashboard/salud') && !isClinicalModuleEnabled) return false;
+        if (item.href.startsWith('/dashboard/salud')) return false;
         if ((item.href.includes('/treasury') || item.name.toLowerCase() === 'tesorería') && !isTreasuryAuthorized) return false;
         if ((item.href.includes('/admin/configuracion') || item.href.includes('/admin/temporadas')) && !isSuperAdmin) return false;
         if (item.href.startsWith('/admin/') && !isAdminAreaAuthorized) return false;

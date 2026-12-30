@@ -456,7 +456,6 @@ export function Sidebar({ signOutAction }: { signOutAction?: any }) {
     const isAdminAreaAuthorized = allRoles.some((r: any) => ['admin', 'superadmin', 'administrador', 'admin_club', 'coordinador', 'metodologo', 'secretario', 'secretaria'].includes(r));
     const isClinicalStaff = allRoles.some((r: any) => ['fisio', 'medico'].includes(String(r).toLowerCase().trim()));
     const isClinicalOnly = isClinicalStaff && !isSuperAdmin && !isAdminAreaAuthorized;
-    const isClinicalModuleEnabled = process.env.NEXT_PUBLIC_CLINICAL_HEALTH_ENABLED === 'true';
     const isPlayerOrFamily = userRole === 'jugador' || userRole === 'tutor' || userRole === 'familiar' || userRole === 'family' || userRole === 'familia';
 
     const filteredNavItems = globalNavItems.filter(n => {
@@ -464,8 +463,8 @@ export function Sidebar({ signOutAction }: { signOutAction?: any }) {
       if (isClinicalOnly && n.href === "/dashboard/utilleria") {
         return false;
       }
-      // 0b. Salud Clínica: nunca mostrar enlace mientras el módulo esté desactivado
-      if (n.href.startsWith("/dashboard/salud") && !isClinicalModuleEnabled) {
+      // 0b. Salud Clínica: mantener completamente oculto mientras no se autorice su activación (fail-closed)
+      if (n.href.startsWith("/dashboard/salud")) {
         return false;
       }
       // 1. Tesorería: SÓLO para administradores y tesoreros

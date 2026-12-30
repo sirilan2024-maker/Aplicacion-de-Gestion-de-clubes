@@ -354,8 +354,12 @@ export function MobileNavigation({ signOutAction }: { signOutAction?: any }) {
       const isTreasuryAuthorized = allRoles.some((r: any) => ['admin', 'superadmin', 'administrador', 'admin_club', 'tesorero', 'tesoreria'].includes(r));
       const isSuperAdmin = allRoles.some((r: any) => ['admin', 'superadmin', 'administrador', 'admin_club'].includes(r));
       const isAdminAreaAuthorized = allRoles.some((r: any) => ['admin', 'superadmin', 'administrador', 'admin_club', 'coordinador', 'metodologo', 'secretario', 'secretaria'].includes(r));
+      const isClinicalStaff = allRoles.some((r: any) => ['fisio', 'medico'].includes(String(r).toLowerCase().trim()));
+      const isClinicalOnly = isClinicalStaff && !isSuperAdmin && !isAdminAreaAuthorized;
 
       secondaryLinks = secondaryLinks.filter(item => {
+        if (isClinicalOnly && item.href === '/dashboard/utilleria') return false;
+        if (item.href.startsWith('/dashboard/salud')) return false;
         if ((item.href.includes('/treasury') || item.name.toLowerCase() === 'tesorería') && !isTreasuryAuthorized) return false;
         if ((item.href.includes('/admin/configuracion') || item.href.includes('/admin/temporadas')) && !isSuperAdmin) return false;
         if (item.href.startsWith('/admin/') && !isAdminAreaAuthorized) return false;
@@ -374,7 +378,9 @@ export function MobileNavigation({ signOutAction }: { signOutAction?: any }) {
        secondaryLinks.push({ name: "Ajustes", href: "/dashboard/mi-perfil", icon: Settings });
     }
 
-    const isStaff = userRole === 'admin' || userRole === 'coordinador' || userRole === 'utillero';
+    const mobileAllRoles = Array.from(new Set([userRole, ...(availableRoles || [])])).filter(Boolean);
+    const isClinicalMobile = mobileAllRoles.some((r: any) => ['fisio', 'medico'].includes(String(r).toLowerCase().trim()));
+    const isStaff = userRole === 'admin' || userRole === 'coordinador' || (userRole === 'utillero' && !isClinicalMobile);
     if (isStaff && !secondaryLinks.some(s => s.href === "/dashboard/utilleria")) {
       secondaryLinks.push({ name: "Utillería", href: "/dashboard/utilleria", icon: Shirt });
     }

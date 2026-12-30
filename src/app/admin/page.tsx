@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation"
 import { createClient } from "@/lib/supabase/server"
+import { getIndependentModuleState } from "@/lib/performance/module-flags"
 
 export default async function AdminIndex() {
   const supabase = await createClient()
@@ -13,6 +14,7 @@ export default async function AdminIndex() {
     .single()
 
   const role = profile?.role
+  const roles: string[] = profile?.roles || []
   if (role === "coordinador" || role === "coordinador_general") {
     redirect("/admin/coordinador")
   } else if (role === "coach" || role === "entrenador") {
@@ -21,6 +23,17 @@ export default async function AdminIndex() {
     redirect("/admin/metodologia")
   } else if (role === "jugador" || role === "tutor" || role === "familia" || role === "family") {
     redirect("/dashboard/family")
+  } else if (
+    role === "fisio" ||
+    role === "medico" ||
+    roles.includes("fisio") ||
+    roles.includes("medico")
+  ) {
+    redirect(
+      getIndependentModuleState("salud_clinica").active
+        ? "/dashboard/salud"
+        : "/dashboard/mi-perfil"
+    )
   } else if (role === "utillero") {
     redirect("/dashboard/utilleria")
   }

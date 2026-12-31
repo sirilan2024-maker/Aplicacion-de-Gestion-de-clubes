@@ -230,10 +230,15 @@ export function Sidebar({ signOutAction }: { signOutAction?: any }) {
             const isAdminUser = allUserRoles.some((r: string) => ['admin', 'superadmin', 'administrador', 'admin_club'].includes(r));
             const isCoachUser = allUserRoles.some((r: string) => ['coach', 'entrenador', 'delegado', 'preparador_fisico'].includes(r));
 
+            const navLookupRoles =
+              allUserRoles.includes('coach') && !allUserRoles.includes('entrenador')
+                ? [...allUserRoles, 'entrenador']
+                : allUserRoles;
+
             const { data: navData } = await supabaseClient
               .from('role_navigation')
               .select(`nav_id, app_navigation(id, label, path, icon_name, sort_order)`)
-              .in('role', allUserRoles);
+              .in('role', navLookupRoles);
             
             const userHasGlobalPerm = isAdminUser || (navData && navData.some((n: any) => n.nav_id === 'global_club' || n.app_navigation?.id === 'global_club' || n.app_navigation?.path === '/dashboard/global-club'));
             if (!isCancelled) setHasGlobalClubAccess(!!userHasGlobalPerm);
